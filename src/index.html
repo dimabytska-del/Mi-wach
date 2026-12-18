@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Watch</title>
+<style>
+:root{--bg:#0b1220;--panel:#151f30;--panel2:#1b2940;--line:#344761;--txt:#edf4ff;--muted:#a9bad1;--a:#6ce0c7}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px Segoe UI,Arial,sans-serif}
+header{height:58px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;border-bottom:1px solid var(--line);background:#101a2a}
+header b{font-size:18px}header small{color:var(--muted)}
+main{display:grid;grid-template-columns:260px minmax(300px,1fr) 270px;height:calc(100vh - 58px);gap:10px;padding:10px}
+aside,.center{background:var(--panel);border:1px solid var(--line);border-radius:12px;min-height:0;overflow:auto;padding:13px}
+h3{margin:4px 0 12px;color:var(--a);font-size:14px}button,.btn{background:var(--panel2);border:1px solid #49617e;color:var(--txt);border-radius:8px;padding:9px 10px;cursor:pointer;font:inherit}
+button:hover,.btn:hover{border-color:var(--a)}button.primary{background:#176d61;border-color:#37a994}
+button:disabled{opacity:.45;cursor:not-allowed}.stack{display:grid;gap:7px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+label{display:block;color:var(--muted);font-size:12px;margin:10px 0 5px}
+input[type=text],input[type=number],select{width:100%;padding:8px;background:#0d1726;border:1px solid var(--line);border-radius:7px;color:var(--txt)}
+input[type=range]{width:100%;accent-color:var(--a)}input[type=color]{width:100%;height:34px;background:transparent;border:0}
+input[type=file]{display:none}.filebtn{display:block;text-align:center;background:var(--panel2);border:1px solid #49617e;border-radius:8px;padding:9px;cursor:pointer;color:var(--txt)}
+.center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:radial-gradient(ellipse at center,#1b2b40,#111b2b)}
+.device{width:220px;height:275px;border:10px solid #3c4859;border-radius:34px;background:#02060a;padding:6px;box-shadow:0 18px 50px #0009}
+#screen{width:100%;height:100%;border-radius:22px;overflow:hidden;background:#101923}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+.hint{font-size:12px;color:var(--muted);max-width:440px;text-align:center;line-height:1.5}
+.layer{padding:8px;background:#0e1929;border:1px solid var(--line);border-radius:7px;margin:5px 0;cursor:pointer;display:flex;justify-content:space-between}
+.layer.sel{border-color:var(--a);background:#173044}
+.status{padding:9px;border-radius:8px;background:#0d1929;color:var(--a);font-size:12px;line-height:1.4;min-height:36px}
+.warn{padding:10px;background:#332b19;border:1px solid #766239;color:#f4dfaa;border-radius:8px;font-size:12px;line-height:1.45;margin-top:12px}
+hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+@media(max-width:900px){main{height:auto;grid-template-columns:1fr}.center{min-height:430px}}
+</style></head>
+<body>
+<header><div><b>⌚ My Watch</b> <small>Редактор циферблатів</small></div><small>Windows • локальний проєкт</small></header>
+<main>
+<aside>
+<h3>Додати елемент</h3>
+<div class="stack">
+<label class="filebtn">＋ Додати PNG / JPG<input id="imgFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<div class="grid2"><button id="clockAdd">Годинник</button><button id="dateAdd">Дата</button><button id="batteryAdd">Батарея</button><button id="textAdd">Текст</button></div>
+<label class="filebtn">Завантажити фон<input id="bgFile" type="file" accept="image/*"></label>
+</div>
+<label>Колір фону</label><input id="bgColor" type="color" value="#101923">
+<hr><h3>Шари</h3><div id="layers"></div>
+<div class="grid2"><button id="up">↑ Вище</button><button id="down">↓ Нижче</button></div>
+<button id="del" style="width:100%;margin-top:7px">Видалити шар</button>
+<hr><h3>Проєкт</h3><div class="stack">
+<button class="primary" id="png">Експорт PNG</button><button id="save">Зберегти проєкт</button>
+<label class="filebtn">Відкрити проєкт<input id="open" type="file" accept=".json,application/json"></label>
+</div>
+</aside>
+<section class="center">
+<div class="device"><div id="screen"><canvas id="cv" width="176" height="220"></canvas></div></div>
+<div class="hint">Перетягуй елементи мишкою. Вибери шар, щоб змінити його властивості. Полотно налаштовується під вибрану модель годинника.</div>
+<div class="status" id="msg">Редактор готовий.</div>
+</section>
+<aside>
+<h3>Bluetooth</h3>
+<div class="stack">
+<button class="primary" id="ble">Знайти браслет</button>
+<button id="bleDisconnect" disabled>Від'єднати</button>
+<div class="status" id="bleStatus">Bluetooth ще не перевірявся.</div>
+</div>
+<div class="warn">Bluetooth у цій версії шукає BLE-пристрої через Windows/Chromium. Зараз доступне лише виявлення BLE-пристрою. Визначення моделі, розміру екрана та запис циферблата залежать від підтримки конкретного виробника й моделі.</div>
+<hr><h3>Властивості шару</h3>
+<div id="noSel" class="hint">Вибери елемент на екрані або в списку.</div>
+<div id="props" hidden>
+<label>Назва шару</label><input id="pname" type="text">
+<label>Розмір</label><input id="psize" type="range" min="8" max="190">
+<label>Позиція X</label><input id="px" type="range" min="0" max="176">
+<label>Позиція Y</label><input id="py" type="range" min="0" max="220">
+<label>Колір</label><input id="pcolor" type="color">
+<label>Текст</label><input id="ptext" type="text">
+<label><input id="pbold" type="checkbox"> Жирний</label>
+</div>
+<div class="warn">Поки що експорт PNG та проєкту JSON. Для встановлення циферблата потрібні формат і протокол конкретної моделі годинника; PNG не є файлом прошивки циферблата.</div>
+</aside>
+</main>
+<script>
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');let els=[],sel=-1,bg='#101923',bgImg=null,drag=null;
+const $=id=>document.getElementById(id),say=t=>$('msg').textContent=t;
+function add(type,src=null){let d={image:['Картинка',88,110,70],clock:['Годинник',88,45,34],date:['Дата',88,82,15],battery:['Батарея',88,197,13],text:['Напис',88,150,18]}[type];els.push({type,src,name:d[0],x:d[1],y:d[2],size:d[3],color:'#ffffff',bold:type==='clock',text:type==='text'?'Мій напис':type==='battery'?'БАТАРЕЯ 90%':''});choose(els.length-1)}
+function choose(i){sel=i;draw();layers();props()}
+function layers(){$('layers').innerHTML='';els.forEach((e,i)=>{let n=document.createElement('div');n.className='layer'+(i===sel?' sel':'');n.textContent=e.name+'  '+({image:'▧',clock:'◷',date:'▦',battery:'▰',text:'T'}[e.type]);n.onclick=()=>choose(i);$('layers').append(n)})}
+function props(){let e=els[sel];$('noSel').hidden=!!e;$('props').hidden=!e;if(!e)return;$('pname').value=e.name;$('psize').value=e.size;$('px').value=e.x;$('py').value=e.y;$('pcolor').value=e.color;$('ptext').value=e.text||'';$('pbold').checked=!!e.bold}
+function outline(e){ctx.save();ctx.strokeStyle='#6ce0c7';ctx.setLineDash([3,2]);ctx.strokeRect(e.x-e.size/2-4,e.y-e.size/2-4,e.size+8,e.size+8);ctx.restore()}
+function draw(){ctx.clearRect(0,0,176,220);ctx.fillStyle=bg;ctx.fillRect(0,0,176,220);if(bgImg)ctx.drawImage(bgImg,0,0,176,220);els.forEach((e,i)=>{if(e.type==='image'&&e.src){let im=new Image();im.onload=()=>{ctx.drawImage(im,e.x-e.size/2,e.y-e.size/2,e.size,e.size);if(i===sel)outline(e)};im.src=e.src}else{let t=e.type==='clock'?new Date().toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit'}):e.type==='date'?new Date().toLocaleDateString('uk-UA',{day:'2-digit',month:'short'}).toUpperCase():e.text;ctx.save();ctx.fillStyle=e.color;ctx.font=(e.bold?'bold ':'')+e.size+'px Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(t,e.x,e.y);ctx.restore();if(i===sel)outline(e)}})}
+function set(k,v){if(sel<0)return;els[sel][k]=v;layers();draw()}
+$('imgFile').onchange=e=>{let f=e.target.files[0];if(!f)return;let r=new FileReader();r.onload=()=>add('image',r.result);r.readAsDataURL(f);e.target.value=''};
+$('bgFile').onchange=e=>{let f=e.target.files[0];if(!f)return;let r=new FileReader();r.onload=()=>{bgImg=new Image();bgImg.onload=draw;bgImg.src=r.result};r.readAsDataURL(f);e.target.value=''};
+$('bgColor').oninput=e=>{bg=e.target.value;draw()};
+$('clockAdd').onclick=()=>add('clock');$('dateAdd').onclick=()=>add('date');$('batteryAdd').onclick=()=>add('battery');$('textAdd').onclick=()=>add('text');
+$('pname').oninput=e=>set('name',e.target.value);$('psize').oninput=e=>set('size',+e.target.value);$('px').oninput=e=>set('x',+e.target.value);$('py').oninput=e=>set('y',+e.target.value);$('pcolor').oninput=e=>set('color',e.target.value);$('ptext').oninput=e=>set('text',e.target.value);$('pbold').onchange=e=>set('bold',e.target.checked);
+$('del').onclick=()=>{if(sel<0)return;els.splice(sel,1);choose(Math.min(sel,els.length-1))};
+$('up').onclick=()=>{if(sel<0||sel===els.length-1)return;[els[sel],els[sel+1]]=[els[sel+1],els[sel]];choose(sel+1)};
+$('down').onclick=()=>{if(sel<=0)return;[els[sel],els[sel-1]]=[els[sel-1],els[sel]];choose(sel-1)};
+function pos(ev){let r=cv.getBoundingClientRect();return{x:(ev.clientX-r.left)*176/r.width,y:(ev.clientY-r.top)*220/r.height}}
+cv.onpointerdown=e=>{let p=pos(e),i=-1;for(let j=els.length-1;j>=0;j--)if(Math.abs(p.x-els[j].x)<Math.max(14,els[j].size/2)&&Math.abs(p.y-els[j].y)<Math.max(14,els[j].size/2)){i=j;break}if(i>=0){choose(i);drag={x:p.x-els[i].x,y:p.y-els[i].y};cv.setPointerCapture(e.pointerId)}};
+cv.onpointermove=e=>{if(!drag||sel<0)return;let p=pos(e);els[sel].x=Math.max(0,Math.min(176,p.x-drag.x));els[sel].y=Math.max(0,Math.min(220,p.y-drag.y));props();draw()};cv.onpointerup=cv.onpointercancel=()=>drag=null;
+$('png').onclick=()=>{draw();let a=document.createElement('a');a.download='mi-band-5-face.png';a.href=cv.toDataURL('image/png');a.click();say('PNG експортовано.')};
+$('save').onclick=()=>{let blob=new Blob([JSON.stringify({version:2,bg,bgImg:bgImg?.src||null,els},null,2)],{type:'application/json'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='mi-band-5-project.json';a.click();say('Проєкт збережено.')};
+$('open').onchange=e=>{let f=e.target.files[0];if(!f)return;let r=new FileReader();r.onload=()=>{try{let d=JSON.parse(r.result);bg=d.bg||'#101923';els=d.els||[];bgImg=null;if(d.bgImg){bgImg=new Image();bgImg.onload=draw;bgImg.src=d.bgImg}choose(els.length?0:-1);say('Проєкт відкрито.')}catch{say('Не вдалося прочитати проєкт.')}};r.readAsText(f);e.target.value=''};
+$('ble').onclick=async()=>{if(!navigator.bluetooth){$('bleStatus').textContent='Web Bluetooth недоступний. Запусти програму в підтримуваному Chromium або перевір Bluetooth Windows.';return}try{$('bleStatus').textContent='Шукаю BLE-пристрій…';let d=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:['heart_rate','battery_service']});window.bandDevice=d;$('bleStatus').textContent='Знайдено: '+d.name+'. Це лише виявлення; повна авторизація Mi Band 5 може вимагати окремого протоколу.';$('bleDisconnect').disabled=false;d.addEventListener('gattserverdisconnected',()=>{$('bleStatus').textContent='З’єднання BLE розірвано.';$('bleDisconnect').disabled=true})}catch(err){$('bleStatus').textContent='Пошук скасовано або пристрій недоступний: '+err.message}};
+$('bleDisconnect').onclick=()=>{if(window.bandDevice?.gatt?.connected)window.bandDevice.gatt.disconnect();$('bleDisconnect').disabled=true;$('bleStatus').textContent='Від’єднано.'};
+add('clock');add('date');add('battery');
+</script></body></html>
