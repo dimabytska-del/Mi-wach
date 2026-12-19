@@ -54,6 +54,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 650,
     title: 'Nova Watch — My Watch',
+    icon: path.join(__dirname, 'build', 'icon.ico'),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false
