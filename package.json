@@ -56,7 +56,9 @@
       "include": "build/installer.nsh",
       "deleteAppDataOnUninstall": false,
       "installerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico"
+      "installerHeaderIcon": "build/icon.ico",
+      "installerSidebar": "build/generated/installerSidebar.bmp",
+      "uninstallerSidebar": "build/generated/installerSidebar.bmp"
     },
     "extraFiles": [
       {
