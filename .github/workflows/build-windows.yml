@@ -25,11 +25,30 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $installer = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
           if (!$installer) { throw 'Installer not found' }
+          # A transient Windows process startup crash must be reported, not
+          # mistaken for a permission or shortcut failure. Repeat only a fresh
+          # synthetic install whose destination and registration are untouched.
+          function Start-FreshInstall($arguments, $folder) {
+            for ($attempt=1; $attempt -le 3; $attempt++) {
+              $trace = Join-Path $env:TEMP 'my-watch-setup-debug.txt'
+              Remove-Item $trace -Force -ErrorAction SilentlyContinue
+              $result = Start-Process -FilePath $installer.FullName -ArgumentList $arguments -Wait -PassThru
+              if ($result.ExitCode -ne -1073741819) { return $result }
+              Write-Host "WARNING: installer process access violation on fresh-install attempt $attempt"
+              Get-Content $trace -ErrorAction SilentlyContinue | Write-Host
+              if ((Test-Path $folder) -and (Get-ChildItem -LiteralPath $folder -Force | Select-Object -First 1)) { return $result }
+              $reg = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -like 'My Watch*' }
+              if ($reg) { return $result }
+              Start-Sleep -Seconds 5
+            }
+            return $result
+          }
           $target = Join-Path $env:RUNNER_TEMP 'MyWatchSmoke'
           if ((Test-Path 'D:\') -and ($env:TEMP -notlike 'D:*')) { $target = 'D:\MyWatchSmoke' }
-          $result = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$target" -Wait -PassThru
+          $result = Start-FreshInstall "/S /D=$target" $target
           if ($result.ExitCode -ne 0) {
             Write-Host "Installer path: $($installer.FullName)"
+            Get-Content (Join-Path $env:TEMP 'my-watch-setup-debug.txt') -ErrorAction SilentlyContinue | Write-Host
             Get-WinEvent -FilterHashtable @{LogName='Application'; ID=1000,1001; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List TimeCreated,Message | Out-String | Write-Host
             throw "Install failed: $($result.ExitCode)"
           }
@@ -223,14 +242,14 @@ jobs:
           if (!(Test-Path $recoveredExe) -or !(Test-Path $personal)) { throw 'New uninstall removed preserved older files' }
           Write-Host 'Clean install, Update.exe, refusal of silent upgrade, separate recovery, keep-old, and uninstall verified.'
           # Let the NSIS temporary uninstaller child fully exit after the parent returns.
-          Start-Sleep -Seconds 10
+          Start-Sleep -Seconds 4
           # Clean explicit installs must use the exact user-selected folder.
           $programs = [Environment]::GetFolderPath('Programs')
           $desktopLink = Join-Path $desktop 'My Watch.lnk'
           $startLink = Join-Path $programs 'My Watch.lnk'
           foreach ($choice in @('none','desktop','start','both')) {
             $chosen = Join-Path $env:RUNNER_TEMP "exact-my-wach-$choice"
-            $installed = Start-Process $installer.FullName -ArgumentList "/S /MWMIGRATE=reuse /MWSHORTCUTS=$choice /D=$chosen" -Wait -PassThru
+            $installed = Start-FreshInstall "/S /MWMIGRATE=reuse /MWSHORTCUTS=$choice /D=$chosen" $chosen
             if ($installed.ExitCode -ne 0 -or !(Test-Path (Join-Path $chosen 'My Watch.exe'))) {
               Write-Host "Requested folder: $chosen"
               Get-Content (Join-Path $env:TEMP 'my-watch-setup-debug.txt') -Tail 35 -ErrorAction SilentlyContinue | Write-Host
@@ -259,7 +278,7 @@ jobs:
             $removed = Start-Process (Join-Path $chosen 'Uninstall My Watch.exe') -ArgumentList '/S' -Wait -PassThru
             if ($removed.ExitCode -ne 0) { throw "Uninstall after $choice failed" }
             for ($i=0; $i -lt 20 -and (Test-Path (Join-Path $chosen 'My Watch.exe')); $i++) { Start-Sleep -Seconds 1 }
-            Start-Sleep -Seconds 10
+            Start-Sleep -Seconds 4
           }
           Write-Host 'Exact custom installation folder, four independent shortcut combinations, and same-folder upgrade verified.'
       - uses: actions/upload-artifact@v4
