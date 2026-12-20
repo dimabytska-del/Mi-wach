@@ -16,28 +16,24 @@ $cleanup = Join-Path $outputDir 'Cleanup.exe'
 & $compiler '/nologo' '/target:winexe' '/platform:anycpu' "/out:$cleanup" (Join-Path $PSScriptRoot 'Cleanup.cs')
 if ($LASTEXITCODE -ne 0 -or !(Test-Path $cleanup)) { throw 'Cleanup.exe compilation failed.' }
 
+# Branded native consent windows and NSIS artwork, generated from the existing logo.
+$setupUI = Join-Path $outputDir 'SetupUI.exe'
+$logo = (Resolve-Path (Join-Path $root 'build\icon.png')).Path
+& $compiler '/nologo' '/target:winexe' '/platform:anycpu' '/reference:System.Windows.Forms.dll' '/reference:System.Drawing.dll' "/win32icon:$icon" "/resource:$logo,NovaWatchLogo" "/out:$setupUI" (Join-Path $PSScriptRoot 'SetupUI.cs')
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $setupUI)) { throw 'SetupUI.exe compilation failed.' }
+$art = Start-Process -FilePath $setupUI -ArgumentList ('--art "' + $outputDir + '"') -Wait -PassThru
+if ($art.ExitCode -ne 0 -or !(Test-Path (Join-Path $outputDir 'installerHeader.bmp')) -or !(Test-Path (Join-Path $outputDir 'installerSidebar.bmp'))) { throw 'Installer artwork generation failed.' }
+
 # Never execute an old deinstaller. Install separately, then remove only
 # recognized program files after successful install and explicit consent.
 $template = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\include\installUtil.nsh'
 $source = [IO.File]::ReadAllText($template).Replace("`r`n", "`n")
 $replacement = @'
-; MY_WATCH_RECOVERY_V3
+; MY_WATCH_RECOVERY_V4
 Function MWRecoverInstall
   ${If} $mwAllowRecovery != "yes"
-    ${If} ${Silent}
-      SetErrorLevel 2
-      Quit
-    ${EndIf}
-    MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$mwRecoveryReason$\r$\nСтара папка: $mwRecoveryOldDir$\r$\nТак — встановити нову версію та видалити відомі програмні файли старої після успішного встановлення. Ні — зберегти старі файли. Скасувати — припинити." IDYES mw_recover_remove IDNO mw_recover_keep
-    SetErrorLevel 2
-    Quit
-    mw_recover_remove:
-      StrCpy $mwRemovalConsent "yes"
-      Goto mw_recover_choice
-    mw_recover_keep:
-      StrCpy $mwRemovalConsent "keep"
-    mw_recover_choice:
-      StrCpy $mwAllowRecovery "yes"
+    StrCpy $mwOldDetected "1"
+    Call MWAskConsents
   ${EndIf}
   !insertmacro MWCheckRunning
   ${If} $mwRecoveryScope == "machine"
@@ -143,12 +139,11 @@ Function uninstallOldVersion
     StrCpy $mwRecoveryScope "machine"
     StrCpy $0 "/allusers"
   ${EndIf}
-  StrCpy $mwRecoveryReason "Знайдено стару інсталяцію My Watch."
   Call MWRecoverInstall
 FunctionEnd
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_V3')) {
-    $regex = [regex]'(?s)(?:; MY_WATCH_RECOVERY_V2\nFunction MWRecoverInstall\n.*?\nFunctionEnd\n\n)?Function uninstallOldVersion\n.*?\nFunctionEnd'
+if (!$source.Contains('MY_WATCH_RECOVERY_V4')) {
+    $regex = [regex]'(?s)(?:; MY_WATCH_RECOVERY_V[23]\nFunction MWRecoverInstall\n.*?\nFunctionEnd\n\n)?Function uninstallOldVersion\n.*?\nFunctionEnd'
     if ($regex.Matches($source).Count -ne 1) { throw 'Unexpected NSIS uninstall function.' }
     $replacement = $replacement.Replace("`r`n", "`n")
     $source = $regex.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement}, 1)
@@ -161,14 +156,13 @@ $section = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\installS
 $source = [IO.File]::ReadAllText($section).Replace("`r`n", "`n")
 $original = 'SetOutPath $INSTDIR'
 $replacement = @'
-; MY_WATCH_RECOVERY_DESTINATION_V3
+; MY_WATCH_RECOVERY_DESTINATION_V4
 ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
 ${OrIf} ${FileExists} "$INSTDIR\resources\app.asar"
 ${OrIf} ${FileExists} "$INSTDIR\uninstallerIcon.ico"
 ${OrIf} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
   StrCpy $mwRecoveryOldDir $INSTDIR
   StrCpy $mwRecoveryScope "other"
-  StrCpy $mwRecoveryReason "У вибраній папці залишилися старі файли My Watch. Щоб не перезаписувати їх, потрібна окрема папка."
   Call MWRecoverInstall
 ${EndIf}
 ${If} $mwRecovered == "yes"
@@ -177,10 +171,10 @@ ${If} $mwRecovered == "yes"
 ${EndIf}
 SetOutPath $INSTDIR
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V3')) {
+if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V4')) {
     if (!$source.Contains($original)) { throw 'Unexpected NSIS install section.' }
-    if ($source.Contains('MY_WATCH_RECOVERY_DESTINATION_V2')) {
-        $old = [regex]'(?s); MY_WATCH_RECOVERY_DESTINATION_V2.*?SetOutPath \$INSTDIR'
+    if ($source -match 'MY_WATCH_RECOVERY_DESTINATION_V[23]') {
+        $old = [regex]'(?s); MY_WATCH_RECOVERY_DESTINATION_V[23].*?SetOutPath \$INSTDIR'
         $source = $old.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement.Replace("`r`n", "`n")})
     } else {
         $source = $source.Replace($original, $replacement.Replace("`r`n", "`n"))
