@@ -37,7 +37,7 @@ jobs:
               Write-Host "WARNING: installer process access violation on fresh-install attempt $attempt"
               Get-Content $trace -ErrorAction SilentlyContinue | Write-Host
               if ((Test-Path $folder) -and (Get-ChildItem -LiteralPath $folder -Force | Select-Object -First 1)) { return $result }
-              $reg = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -like 'My Watch*' }
+              $reg = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | Where-Object { $_.GetValue('DisplayName') -like 'My Watch*' }
               if ($reg) { return $result }
               Start-Sleep -Seconds 5
             }
