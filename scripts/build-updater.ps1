@@ -51,6 +51,7 @@ Function MWRecoverInstall
 FunctionEnd
 
 Function MWChooseDestination
+  !insertmacro MWTrace "choose-destination"
   GetFullPathName $mwRecoveryBase "$INSTDIR"
   StrCpy $INSTDIR "$mwRecoveryBase"
   StrCpy $mwStaged "no"
@@ -62,6 +63,7 @@ Function MWChooseDestination
     Goto mw_recovery_unsafe
   ${EndIf}
   ${If} $mwConsentResult == 0
+    !insertmacro MWTrace "choose-destination-exact"
     Return
   ${ElseIf} $mwConsentResult != 1
     Goto mw_recovery_unsafe
@@ -91,6 +93,7 @@ Function MWChooseDestination
   ${EndIf}
   StrCpy $INSTDIR "$mwRecoveryTarget"
   StrCpy $mwStaged "yes"
+  !insertmacro MWTrace "choose-destination-staged"
   Return
   mw_recovery_unsafe:
     MessageBox MB_OK|MB_ICONSTOP "Не вдалося безпечно використати обрану папку: $mwRecoveryBase. Оберіть порожню папку на потрібному диску, яка не містить іншої інсталяції й не є вкладеною в неї." /SD IDOK
