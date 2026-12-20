@@ -133,6 +133,56 @@ async function writeData(data) {
   return true;
 }
 
+// Installer writes this one-time choice only after the new program is installed.
+// Never remove old personal data without a verified copy, even when starting fresh.
+async function applyInstallMigration() {
+  const marker = path.join(app.getPath('appData'), 'My Watch Setup', 'migration-choice.txt');
+  let choice;
+  try {
+    if ((await fs.promises.stat(marker)).size > 32) throw new Error('Неправильний файл вибору перенесення.');
+    choice = (await fs.promises.readFile(marker, 'utf8')).trim();
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!['reuse','fresh'].includes(choice)) throw new Error('Невідомий вибір перенесення.');
+  const current = DATA_FILE();
+  const exists = async file => {
+    try { return (await fs.promises.stat(file)).isFile(); }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  };
+  if (choice === 'reuse' && !(await exists(current))) {
+    // Older builds used either the package name or the product name for userData.
+    const candidates = ['My Watch','mi-wach'].map(name =>
+      path.join(app.getPath('appData'), name, 'my-watch-data.json'));
+    for (const candidate of candidates) {
+      if (path.resolve(candidate).toLowerCase() === path.resolve(current).toLowerCase()) continue;
+      if (!(await exists(candidate))) continue;
+      const data = checkData(JSON.parse(await readLimited(candidate)));
+      await writeData(data);
+      break;
+    }
+  } else if (choice === 'fresh' && await exists(current)) {
+    if ((await fs.promises.stat(current)).size > MAX_DATA_SIZE + 4096) throw new Error('Дані завеликі для безпечного перенесення.');
+    const bytes = await fs.promises.readFile(current);
+    const folder = path.join(app.getPath('appData'), 'My Watch Backups');
+    await fs.promises.mkdir(folder, {recursive:true});
+    const id = crypto.randomUUID();
+    const backup = path.join(folder, 'Before-fresh-' + id + '.json');
+    // Use the original bytes for verification, rather than normalizing the JSON.
+    await fs.promises.copyFile(current, backup, fs.constants.COPYFILE_EXCL);
+    const copied = await fs.promises.readFile(backup);
+    if (!copied.equals(bytes) || !(await fs.promises.readFile(current)).equals(copied)) {
+      throw new Error('Не вдалося перевірити резервну копію. Дані залишено без змін.');
+    }
+    // A rename preserves the original and does not erase it. The new primary
+    // file will only be created when the editor saves its fresh state.
+    await fs.promises.rename(current, path.join(path.dirname(current), 'my-watch-data.previous-' + id + '.json'));
+  }
+  await fs.promises.unlink(marker);
+  return choice;
+}
+
 function makeBackup(data) {
   return JSON.stringify({app:'My Watch', backupVersion:BACKUP_VERSION, createdAt:new Date().toISOString(), data});
 }
@@ -536,6 +586,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(async () => {
     try {
+      await applyInstallMigration();
       await startLocalServer();
       try { background = (await readData()).settings.backgroundUpdates === true; }
       catch (error) { console.warn('Saved settings unavailable:', error.message); }
@@ -549,7 +600,7 @@ if (!app.requestSingleInstanceLock()) {
       }, 30 * 60 * 1000);
       app.on('activate', showWindow);
     } catch (error) {
-      dialog.showErrorBox('Nova Watch','Не вдалося запустити програму: ' + error.message);
+      dialog.showErrorBox('Nova Watch','Не вдалося запустити програму або перенести дані. Старі дані не видалено: ' + error.message);
       app.quit();
     }
   });
