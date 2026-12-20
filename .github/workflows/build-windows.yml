@@ -71,53 +71,69 @@ jobs:
             if (!$running.HasExited) { Stop-Process -Id $running.Id -Force }
             $running.WaitForExit()
           }
-          $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
-          if ($upgrade.ExitCode -ne 0) { throw "Recovery upgrade failed: $($upgrade.ExitCode)" }
-          if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Repaired upgrade did not reinstall program' }
+          # Include a personal project and a locked unrelated file in the old
+          # installation. The known app files must be removed, not these.
+          $personal = Join-Path $target 'my-personal-watch-project.json'
+          Set-Content -LiteralPath $personal -Value 'personal project, must not be deleted' -Encoding utf8
+          $personalHash = (Get-FileHash $personal).Hash
+          $legacyIcon = Join-Path $target 'uninstallerIcon.ico'
+          Set-Content $legacyIcon 'legacy fixture'
+          $locked = [IO.File]::Open($personal, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+          try {
+            $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
+            if ($upgrade.ExitCode -ne 0) { throw "Recovery upgrade failed: $($upgrade.ExitCode)" }
+          } finally { $locked.Dispose() }
+          $firstDir = "$target - 1.2.4"
+          $firstExe = Join-Path $firstDir 'My Watch.exe'
+          $firstUninstaller = Join-Path $firstDir 'Uninstall My Watch.exe'
+          foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe','uninstallerIcon.ico','ffmpeg.dll','locales\en-US.pak')) {
+            if (Test-Path (Join-Path $target $file)) { throw "Old program file still exists: $file" }
+          }
+          foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe')) {
+            if (!(Test-Path (Join-Path $firstDir $file))) { throw "Missing new file: $file" }
+          }
+          if ((Get-FileHash $personal).Hash -ne $personalHash) { throw 'Cleanup damaged personal files' }
           $newRegistry = Get-Item $oldRegistry.PSPath
-          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.3') { throw 'Upgrade registration not updated' }
+          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.4') { throw 'Upgrade registration not updated' }
           if ((Get-FileHash $dataFile -Algorithm SHA256).Hash -ne $dataHash) { throw 'Saved data modified during upgrade' }
           $backupDir = Join-Path $env:APPDATA 'My Watch Backups'
           $backups = Get-ChildItem $backupDir -Filter 'my-watch-data.json' -Recurse
           if (!($backups | Where-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash -eq $dataHash })) { throw 'Verified backup not found' }
           $marker = Join-Path $env:APPDATA 'My Watch Setup\migration-choice.txt'
           if ((Get-Content $marker -Raw) -ne 'reuse') { throw 'Migration choice not saved' }
-          Write-Host 'Real running-process refusal and repair of broken old uninstaller verified.'
-          # Exact reported failure: a partial installation with a stale registry
-          # entry, missing app.asar and missing old uninstaller. A locked personal
-          # file must survive; a new install must be placed beside the old folder.
+          $record = Join-Path $env:APPDATA 'My Watch Setup\recovery-previous.txt'
+          if ((Get-Content $record -Raw) -notmatch 'Cleanup failed: no') { throw 'Cleanup did not report success' }
+          Write-Host 'Broken uninstaller bypassed; known old files removed while a locked personal project and app data survived.'
+          # Partial old install: no uninstaller or ASAR; lock a known program
+          # DLL. New installation succeeds, remaining DLL is reported.
           Set-ItemProperty -LiteralPath $newRegistry.PSPath -Name DisplayVersion -Value '1.2.2'
-          Remove-Item -LiteralPath $uninstaller -Force
-          Remove-Item -LiteralPath (Join-Path $target 'resources\app.asar') -Force
-          $personal = Join-Path $target 'my-personal-watch-project.json'
-          Set-Content -LiteralPath $personal -Value 'personal project, must not be deleted' -Encoding utf8
-          $personalHash = (Get-FileHash $personal).Hash
-          $declined = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
-          if ($declined.ExitCode -ne 2) { throw "Missing old uninstaller recovery without consent was not refused: $($declined.ExitCode)" }
-          if (!(Test-Path $personal) -or (Get-FileHash $personal).Hash -ne $personalHash) { throw 'Refusal damaged personal old files' }
-          $locked = [IO.File]::Open($personal, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+          Remove-Item -LiteralPath $firstUninstaller -Force
+          Remove-Item -LiteralPath (Join-Path $firstDir 'resources\app.asar') -Force
+          $lockedDll = Join-Path $firstDir 'ffmpeg.dll'
+          $locked = [IO.File]::Open($lockedDll, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
           try {
-            $recovery = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWALLOWRECOVERY /MWMIGRATE=reuse /D=$target" -Wait -PassThru
+            $recovery = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$firstDir" -Wait -PassThru
             if ($recovery.ExitCode -ne 0) { throw "Separate recovery install failed: $($recovery.ExitCode)" }
           } finally { $locked.Dispose() }
-          $recoveredDir = "$target - 1.2.3"
+          $recoveredDir = "$firstDir - 1.2.4"
           $recoveredExe = Join-Path $recoveredDir 'My Watch.exe'
           $recoveredUninstaller = Join-Path $recoveredDir 'Uninstall My Watch.exe'
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe')) {
             if (!(Test-Path (Join-Path $recoveredDir $file))) { throw "Missing recovered file: $file" }
           }
-          if (!(Test-Path $personal) -or (Get-FileHash $personal).Hash -ne $personalHash) { throw 'Recovery damaged personal old files' }
-          if (Test-Path (Join-Path $target 'resources\app.asar')) { throw 'Recovery overwrote incomplete old directory' }
+          if (Test-Path $firstExe) { throw 'Incomplete old application executable not removed' }
+          if (!(Test-Path $lockedDll)) { throw 'Locked DLL should remain for retry' }
+          if ((Get-Content $record -Raw) -notmatch 'Cleanup failed: yes') { throw 'Blocked cleanup not reported' }
+          $logs = Get-ChildItem (Join-Path $env:APPDATA 'My Watch Setup') -Filter 'cleanup-*.txt'
+          if (!($logs | Where-Object { (Get-Content $_.FullName -Raw) -match 'Remaining: .*ffmpeg.dll' })) { throw 'Locked DLL not listed in cleanup report' }
           if ((Get-FileHash $dataFile).Hash -ne $dataHash) { throw 'Recovery changed saved data' }
-          $record = Join-Path $env:APPDATA 'My Watch Setup\recovery-previous.txt'
-          if (!(Test-Path $record)) { throw 'Missing recovery record' }
           $registry = Get-Item $oldRegistry.PSPath
           if ($registry.GetValue('UninstallString') -notlike "*$recoveredUninstaller*") { throw 'Recovery registry still points at old uninstaller' }
           $shell = New-Object -ComObject WScript.Shell
           $desktop = [Environment]::GetFolderPath('Desktop')
           $shortcut = $shell.CreateShortcut((Join-Path $desktop 'My Watch.lnk'))
           if ($shortcut.TargetPath -ne $recoveredExe) { throw "Recovery shortcut has wrong target: $($shortcut.TargetPath)" }
-          Write-Host 'Missing uninstaller, locked old project, explicit recovery consent and new shortcut verified.'
+          Write-Host 'Missing old uninstaller, partial cleanup of locked DLL, and new shortcut verified.'
           # Explicitly keep the old program, even if its uninstall registry
           # string is missing. Do not execute or remove it.
           Remove-ItemProperty -LiteralPath $registry.PSPath -Name UninstallString
@@ -126,7 +142,7 @@ jobs:
           $keep = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWKEEPOLD /MWMIGRATE=reuse /D=$keepTarget" -Wait -PassThru
           if ($keep.ExitCode -ne 0) { throw "Keep-old install failed: $($keep.ExitCode)" }
           if ((Get-FileHash $recoveredExe).Hash -ne $keepHash) { throw 'Keep-old changed previous executable' }
-          $target = "$keepTarget - 1.2.3"
+          $target = "$keepTarget - 1.2.4"
           $exe = Join-Path $target 'My Watch.exe'
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
           if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Keep-old new program missing' }
