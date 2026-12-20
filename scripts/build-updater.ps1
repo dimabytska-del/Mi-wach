@@ -12,23 +12,32 @@ $output = Join-Path $outputDir 'Update.exe'
 & $compiler '/nologo' '/target:winexe' '/platform:anycpu' '/reference:System.Windows.Forms.dll' "/win32icon:$icon" "/out:$output" $source
 if ($LASTEXITCODE -ne 0 -or !(Test-Path $output)) { throw 'Update.exe compilation failed.' }
 
-# electron-builder 25.1.8: avoid invoking an unavailable or unrecognized old
-# uninstaller. A verified compatible installation can use our repaired one.
-# Otherwise keep remaining old files and switch to a new directory with consent.
+$cleanup = Join-Path $outputDir 'Cleanup.exe'
+& $compiler '/nologo' '/target:winexe' '/platform:anycpu' "/out:$cleanup" (Join-Path $PSScriptRoot 'Cleanup.cs')
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $cleanup)) { throw 'Cleanup.exe compilation failed.' }
+
+# Never execute an old deinstaller. Install separately, then remove only
+# recognized program files after successful install and explicit consent.
 $template = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\include\installUtil.nsh'
 $source = [IO.File]::ReadAllText($template).Replace("`r`n", "`n")
 $replacement = @'
-; MY_WATCH_RECOVERY_V2
+; MY_WATCH_RECOVERY_V3
 Function MWRecoverInstall
   ${If} $mwAllowRecovery != "yes"
     ${If} ${Silent}
       SetErrorLevel 2
       Quit
     ${EndIf}
-    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$mwRecoveryReason$\r$\nСтара папка: $mwRecoveryOldDir$\r$\nВстановити My Watch ${VERSION} в нову окрему папку, залишивши старі файли, що збереглися, та замінивши реєстрацію і ярлики вибраного типу інсталяції? Стара версія може заважати новій. Не запускайте старий деінсталятор. Так — відновлення; Ні — скасувати." IDYES +3
+    MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$mwRecoveryReason$\r$\nСтара папка: $mwRecoveryOldDir$\r$\nТак — встановити нову версію та видалити відомі програмні файли старої після успішного встановлення. Ні — зберегти старі файли. Скасувати — припинити." IDYES mw_recover_remove IDNO mw_recover_keep
     SetErrorLevel 2
     Quit
-    StrCpy $mwAllowRecovery "yes"
+    mw_recover_remove:
+      StrCpy $mwRemovalConsent "yes"
+      Goto mw_recover_choice
+    mw_recover_keep:
+      StrCpy $mwRemovalConsent "keep"
+    mw_recover_choice:
+      StrCpy $mwAllowRecovery "yes"
   ${EndIf}
   !insertmacro MWCheckRunning
   ${If} $mwRecoveryScope == "machine"
@@ -135,53 +144,12 @@ Function uninstallOldVersion
     StrCpy $mwRecoveryScope "machine"
     StrCpy $0 "/allusers"
   ${EndIf}
-  ${If} $mwRemovalConsent == "keep"
-    StrCpy $mwRecoveryReason "Обрано збереження старої папки."
-    Call MWRecoverInstall
-    Return
-  ${EndIf}
-  ${If} $mwRemovalConsent != "yes"
-    StrCpy $mwRecoveryReason "Знайдено стару реєстрацію, яку не можна видалити без згоди."
-    Call MWRecoverInstall
-    Return
-  ${EndIf}
-  ; A missing path, incomplete app, unknown version or mismatched uninstaller
-  ; path is not a safe target for recursive deletion. Recover without deletion.
-  !insertmacro readReg $R4 "$rootKey" "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
-  ${If} $R4 == "1.1.0"
-  ${OrIf} $R4 == "1.2.0"
-  ${OrIf} $R4 == "1.2.1"
-  ${OrIf} $R4 == "1.2.2"
-  ${OrIf} $R4 == "1.2.3"
-    ${If} $installationDir != ""
-    ${AndIf} $uninstallerFileName == "$installationDir\${UNINSTALL_FILENAME}"
-    ${AndIf} ${FileExists} "$installationDir\${APP_EXECUTABLE_FILENAME}"
-    ${AndIf} ${FileExists} "$installationDir\resources\app.asar"
-      ${GetParent} "$installationDir" $R5
-      ${If} $R5 != ""
-        DetailPrint "Using repaired My Watch uninstaller for version $R4"
-        File "/oname=$PLUGINSDIR\old-uninstaller.exe" "${UNINSTALLER_OUT_FILE}"
-        StrCpy $uninstallerFileNameTemp "$PLUGINSDIR\old-uninstaller.exe"
-        ClearErrors
-        ExecWait '"$uninstallerFileNameTemp" /S /KEEP_APP_DATA $0 --updated _?=$installationDir' $R0
-        ${IfNot} ${Errors}
-          ${If} $R0 == 0
-            ClearErrors
-            Return
-          ${EndIf}
-        ${EndIf}
-        StrCpy $mwRecoveryReason "Не вдалося завершити видалення старої версії (код $R0)."
-        Call MWRecoverInstall
-        Return
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  StrCpy $mwRecoveryReason "Не вдалося безпечно запустити старий деінсталятор: стара інсталяція неповна або її запис пошкоджений чи невідомий."
+  StrCpy $mwRecoveryReason "Знайдено стару інсталяцію My Watch."
   Call MWRecoverInstall
 FunctionEnd
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_V2')) {
-    $regex = [regex]'(?s)Function uninstallOldVersion\n.*?\nFunctionEnd'
+if (!$source.Contains('MY_WATCH_RECOVERY_V3')) {
+    $regex = [regex]'(?s)(?:; MY_WATCH_RECOVERY_V2\nFunction MWRecoverInstall\n.*?\nFunctionEnd\n\n)?Function uninstallOldVersion\n.*?\nFunctionEnd'
     if ($regex.Matches($source).Count -ne 1) { throw 'Unexpected NSIS uninstall function.' }
     $replacement = $replacement.Replace("`r`n", "`n")
     $source = $regex.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement}, 1)
@@ -194,7 +162,7 @@ $section = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\installS
 $source = [IO.File]::ReadAllText($section).Replace("`r`n", "`n")
 $original = 'SetOutPath $INSTDIR'
 $replacement = @'
-; MY_WATCH_RECOVERY_DESTINATION_V2
+; MY_WATCH_RECOVERY_DESTINATION_V3
 ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
 ${OrIf} ${FileExists} "$INSTDIR\resources\app.asar"
 ${OrIf} ${FileExists} "$INSTDIR\uninstallerIcon.ico"
@@ -210,8 +178,13 @@ ${If} $mwRecovered == "yes"
 ${EndIf}
 SetOutPath $INSTDIR
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V2')) {
+if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V3')) {
     if (!$source.Contains($original)) { throw 'Unexpected NSIS install section.' }
-    $source = $source.Replace($original, $replacement.Replace("`r`n", "`n"))
+    if ($source.Contains('MY_WATCH_RECOVERY_DESTINATION_V2')) {
+        $old = [regex]'(?s); MY_WATCH_RECOVERY_DESTINATION_V2.*?SetOutPath \$INSTDIR'
+        $source = $old.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement.Replace("`r`n", "`n")})
+    } else {
+        $source = $source.Replace($original, $replacement.Replace("`r`n", "`n"))
+    }
     [IO.File]::WriteAllText($section, $source, (New-Object System.Text.UTF8Encoding($true)))
 }
