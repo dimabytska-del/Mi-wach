@@ -39,6 +39,12 @@ jobs:
           $again = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$target" -Wait -PassThru
           if ($again.ExitCode -eq 0) { throw 'Silent upgrade unexpectedly accepted' }
           if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $before) { throw 'Silent upgrade changed existing files' }
+          # Regression: old install exists but hasn't created a data file.
+          # Both independent decisions are still required.
+          $missingChoice = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /D=$target" -Wait -PassThru
+          if ($missingChoice.ExitCode -eq 0) { throw 'Upgrade without data accepted removal without separate migration consent' }
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $before) { throw 'Missing migration decision modified existing files' }
+          Write-Host 'Separate migration consent is required even without saved data.'
           # Reproduce an old broken uninstaller, while preserving the original
           # application layout and registration. The new installer must not run it.
           $oldRegistry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
@@ -83,7 +89,7 @@ jobs:
             $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) { throw "Recovery upgrade failed: $($upgrade.ExitCode)" }
           } finally { $locked.Dispose() }
-          $firstDir = "$target - 1.2.4"
+          $firstDir = "$target - 1.2.5"
           $firstExe = Join-Path $firstDir 'My Watch.exe'
           $firstUninstaller = Join-Path $firstDir 'Uninstall My Watch.exe'
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe','uninstallerIcon.ico','ffmpeg.dll','locales\en-US.pak')) {
@@ -94,7 +100,7 @@ jobs:
           }
           if ((Get-FileHash $personal).Hash -ne $personalHash) { throw 'Cleanup damaged personal files' }
           $newRegistry = Get-Item $oldRegistry.PSPath
-          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.4') { throw 'Upgrade registration not updated' }
+          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.5') { throw 'Upgrade registration not updated' }
           if ((Get-FileHash $dataFile -Algorithm SHA256).Hash -ne $dataHash) { throw 'Saved data modified during upgrade' }
           $backupDir = Join-Path $env:APPDATA 'My Watch Backups'
           $backups = Get-ChildItem $backupDir -Filter 'my-watch-data.json' -Recurse
@@ -144,10 +150,16 @@ jobs:
           Remove-ItemProperty -LiteralPath $registry.PSPath -Name UninstallString
           $keepHash = (Get-FileHash $recoveredExe).Hash
           $keepTarget = Join-Path (Split-Path $target -Parent) 'MyWatchKeep'
-          $keep = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWKEEPOLD /MWMIGRATE=reuse /D=$keepTarget" -Wait -PassThru
+          # Remove only the synthetic CI data file to reproduce the user's
+          # initially unlaunched old program. The new choice must still be stored.
+          Remove-Item -LiteralPath $dataFile
+          $noMigration = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWKEEPOLD /D=$keepTarget" -Wait -PassThru
+          if ($noMigration.ExitCode -eq 0) { throw 'Keep-old accepted without independent migration choice' }
+          $keep = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWKEEPOLD /MWMIGRATE=fresh /D=$keepTarget" -Wait -PassThru
           if ($keep.ExitCode -ne 0) { throw "Keep-old install failed: $($keep.ExitCode)" }
+          if ((Get-Content $marker -Raw) -ne 'fresh') { throw 'Migration choice not saved when old data is absent' }
           if ((Get-FileHash $recoveredExe).Hash -ne $keepHash) { throw 'Keep-old changed previous executable' }
-          $target = "$keepTarget - 1.2.4"
+          $target = "$keepTarget - 1.2.5"
           $exe = Join-Path $target 'My Watch.exe'
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
           if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Keep-old new program missing' }
