@@ -1,5 +1,5 @@
 ﻿; My Watch: diagnose registered installs, ask separately about data and removal.
-; No custom recursive deletion. electron-builder performs the registered uninstall.
+; Cleanup is selective and happens after the new app is installed.
 ; Native process enumeration: no localized tasklist text and no forced termination.
 ; Expanded in both the installer and the newly generated uninstaller.
 !macro MWCheckRunning
@@ -45,6 +45,8 @@ Var mwRecoveryUserDir
 Var mwRecoveryMachineDir
 Var mwRecoveryExtraDir
 Var mwRecoveryScope
+Var mwCleanupResult
+Var mwCleanupFailed
 
 !macro MWBackupFile SOURCE TAG
   ${If} ${FileExists} "${SOURCE}"
@@ -120,11 +122,7 @@ Var mwRecoveryScope
           Quit
         ${EndIf}
         StrCpy $mwRemovalConsent "yes"
-        ClearErrors
-        ${GetOptions} $R5 "/MWALLOWRECOVERY" $R6
-        ${IfNot} ${Errors}
-          StrCpy $mwAllowRecovery "yes"
-        ${EndIf}
+        StrCpy $mwAllowRecovery "yes"
       ${EndIf}
       ${If} $mwHasData == "1"
         ClearErrors
@@ -143,11 +141,12 @@ Var mwRecoveryScope
     ${OrIf} $mwUserUninstall != ""
     ${OrIf} $mwMachineUninstall != ""
       ${If} $mwRemovalConsent == "no"
-        MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2 "Діагностика: знайдено стару інсталяцію My Watch.$\r$\nНова версія: ${VERSION}$\r$\nДля користувача: $mwUserVersion — $mwUserDir$\r$\nДля всіх користувачів: $mwMachineVersion — $mwMachineDir$\r$\nСтара версія може заважати новій. Так — спробувати видалити стару програму (спочатку перенесіть власні проєкти з її папки). Ні — залишити старі файли й встановити нову версію в окрему папку із новими ярликами. Скасувати — припинити." IDYES mw_remove_old IDNO mw_keep_old
+        MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2 "Діагностика: знайдено стару інсталяцію My Watch.$\r$\nНова версія: ${VERSION}$\r$\nДля користувача: $mwUserVersion — $mwUserDir$\r$\nДля всіх користувачів: $mwMachineVersion — $mwMachineDir$\r$\nСтара версія може заважати новій. Так — встановити нову версію, потім автоматично видалити відомі файли старої програми (особисті проєкти залишаться). Ні — залишити старі файли й встановити нову версію в окрему папку із новими ярликами. Скасувати — припинити." IDYES mw_remove_old IDNO mw_keep_old
         SetErrorLevel 1
         Quit
         mw_remove_old:
           StrCpy $mwRemovalConsent "yes"
+          StrCpy $mwAllowRecovery "yes"
           Goto mw_removal_decided
         mw_keep_old:
           StrCpy $mwRemovalConsent "keep"
@@ -175,22 +174,19 @@ Var mwRecoveryScope
   ${EndIf}
 !macroend
 
+!macro MWCleanupFolder FOLDER TAG
+  ${If} "${FOLDER}" != ""
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\MWCleanup.exe" "${FOLDER}" "$INSTDIR" "$APPDATA\My Watch Setup\cleanup-${TAG}.txt"' $mwCleanupResult
+    ${If} ${Errors}
+    ${OrIf} $mwCleanupResult != 0
+      StrCpy $mwCleanupFailed "yes"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; Save the decision only after extraction and registration succeeded.
 !macro customInstall
-  ${If} $mwRecovered == "yes"
-    SetShellVarContext current
-    CreateDirectory "$APPDATA\My Watch Setup"
-    ClearErrors
-    FileOpen $R1 "$APPDATA\My Watch Setup\recovery-previous.txt" w
-    ${IfNot} ${Errors}
-      FileWrite $R1 "New install: $INSTDIR$\r$\nPrevious user install: $mwRecoveryUserDir$\r$\nPrevious machine install: $mwRecoveryMachineDir$\r$\nOther old folder: $mwRecoveryExtraDir$\r$\nDo not run an old uninstaller; remove only the old folder manually after verifying the new app."
-      FileClose $R1
-    ${EndIf}
-    ${If} $installMode == "all"
-      SetShellVarContext all
-    ${EndIf}
-    MessageBox MB_OK|MB_ICONINFORMATION "My Watch встановлено в окрему папку:$\r$\n$INSTDIR$\r$\nСтарі файли, що залишилися:$\r$\n$mwRecoveryUserDir$\r$\n$mwRecoveryMachineDir$\r$\n$mwRecoveryExtraDir$\r$\nВідкривайте новий ярлик. Не запускайте старі деінсталятори! Після перевірки нової програми можете вручну видалити тільки стару папку, попередньо зберігши особисті файли." /SD IDOK
-  ${EndIf}
   ${If} $mwMigrationChoice != ""
     SetShellVarContext current
     ClearErrors
@@ -207,6 +203,46 @@ Var mwRecoveryScope
     mw_marker_failed:
       MessageBox MB_OK|MB_ICONEXCLAMATION "Нову програму встановлено, але не вдалося записати вибір перенесення даних. Старі дані залишено без змін." /SD IDOK
     mw_marker_done:
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
+  ${EndIf}
+  ${If} $mwRecovered == "yes"
+    SetShellVarContext current
+    CreateDirectory "$APPDATA\My Watch Setup"
+    StrCpy $mwCleanupFailed "no"
+    ${If} $mwRemovalConsent == "yes"
+      InitPluginsDir
+      File "/oname=$PLUGINSDIR\MWCleanup.exe" "${BUILD_RESOURCES_DIR}\generated\Cleanup.exe"
+      !insertmacro MWCleanupFolder "$mwRecoveryUserDir" user
+      ${If} $mwRecoveryMachineDir != $mwRecoveryUserDir
+        !insertmacro MWCleanupFolder "$mwRecoveryMachineDir" machine
+      ${EndIf}
+      ${If} $mwRecoveryExtraDir != $mwRecoveryUserDir
+      ${AndIf} $mwRecoveryExtraDir != $mwRecoveryMachineDir
+        !insertmacro MWCleanupFolder "$mwRecoveryExtraDir" extra
+      ${EndIf}
+      ${If} $mwRecoveryUserDir == ""
+      ${AndIf} $mwRecoveryMachineDir == ""
+      ${AndIf} $mwRecoveryExtraDir == ""
+        StrCpy $mwCleanupFailed "yes"
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
+    FileOpen $R1 "$APPDATA\My Watch Setup\recovery-previous.txt" w
+    ${IfNot} ${Errors}
+      FileWrite $R1 "New install: $INSTDIR$\r$\nPrevious user install: $mwRecoveryUserDir$\r$\nPrevious machine install: $mwRecoveryMachineDir$\r$\nOther old folder: $mwRecoveryExtraDir$\r$\nRemoval consent: $mwRemovalConsent$\r$\nCleanup failed: $mwCleanupFailed$\r$\nDo not run an old uninstaller."
+      FileClose $R1
+    ${EndIf}
+    ${If} $mwRemovalConsent == "yes"
+      ${If} $mwCleanupFailed == "yes"
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Нову версію встановлено: $INSTDIR$\r$\nНе всі старі файли вдалося видалити. Можливо, їх заблоковано або папка небезпечна. Діагностика: $APPDATA\My Watch Setup\cleanup-*.txt. Відкривайте новий ярлик; не запускайте старі деінсталятори." /SD IDOK
+      ${Else}
+        MessageBox MB_OK|MB_ICONINFORMATION "Нову версію встановлено: $INSTDIR$\r$\nВідомі програмні файли старої версії видалено. Особисті файли та дані збережено." /SD IDOK
+      ${EndIf}
+    ${Else}
+      MessageBox MB_OK|MB_ICONINFORMATION "My Watch встановлено в окрему папку: $INSTDIR$\r$\nЗа вашим вибором старі файли залишено. Відкривайте новий ярлик. Не запускайте старі деінсталятори." /SD IDOK
+    ${EndIf}
     ${If} $installMode == "all"
       SetShellVarContext all
     ${EndIf}
