@@ -90,6 +90,7 @@ Var mwHasData
 !macroend
 
 ; Detect leftovers in the selected destination even when registration is missing.
+!macro customPageAfterChangeDir
 Function MWCheckDestination
   ${If} $INSTDIR != $mwUserDir
   ${AndIf} $INSTDIR != $mwMachineDir
@@ -103,7 +104,6 @@ Function MWCheckDestination
   ; This is a diagnostic step, not a separate visual page.
   Abort
 FunctionEnd
-!macro customPageAfterChangeDir
   Page custom MWCheckDestination
 !macroend
 
