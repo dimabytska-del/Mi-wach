@@ -2,9 +2,10 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Text;
+using System.Diagnostics;
 
 // Only delete recognized packaged My Watch files, never an arbitrary tree.
-// Called after the new installation is complete and the user has consented.
+// Called after the replacement files are staged and verified, before registration.
 internal static class Cleanup
 {
     static readonly string[] RootFiles = {
@@ -18,7 +19,43 @@ internal static class Cleanup
     static readonly string[] Languages = ("af am ar bg bn ca cs da de el en-GB en-US es es-419 et fa fi fil fr gu he hi hr hu id it ja kn ko lt lv ml mr ms nb nl pl pt-BR pt-PT ro ru sk sl sr sv sw ta te th tr uk ur vi zh-CN zh-TW").Split(' ');
     static readonly StringComparison CI = StringComparison.OrdinalIgnoreCase;
     static StreamWriter log;
-    static int failures;
+    static string progress;
+    static void Event(string step, string state)
+    {
+        try { File.AppendAllText(progress, step + "|" + state + Environment.NewLine, Encoding.ASCII); } catch { }
+    }
+    static List<string> ProgramFiles()
+    {
+        var list = new List<string>(RootFiles);
+        foreach (string lang in Languages) list.Add("locales\\" + lang + ".pak");
+        return list;
+    }
+    static List<string> Remaining(string old)
+    {
+        var list = new List<string>();
+        foreach (string relative in ProgramFiles())
+        {
+            string path = Path.Combine(old, relative);
+            try {
+                CheckAncestors(Path.GetDirectoryName(path));
+                File.GetAttributes(path);
+                list.Add(relative);
+                Write("Remaining: " + path);
+            } catch (FileNotFoundException) { }
+              catch (DirectoryNotFoundException) { }
+              catch (Exception ex) { list.Add(relative); Write("Remaining: " + path + " -- " + ex.Message); }
+        }
+        return list;
+    }
+    static bool RetryChoice(string policy, string ui, int count)
+    {
+        if (policy == "retry") return true;
+        if (policy != "ask") return false;
+        try {
+            using (Process p = Process.Start(new ProcessStartInfo(ui, "--remains " + count) { UseShellExecute = false }))
+            { p.WaitForExit(); return p.ExitCode == 10; }
+        } catch (Exception ex) { Write("Residual-consent UI unavailable: " + ex.Message); return false; }
+    }
 
     static void Write(string msg) { if (log != null) { log.WriteLine(msg); log.Flush(); } }
     static string Canonical(string p)
@@ -71,7 +108,7 @@ internal static class Cleanup
             Write("Removed: " + p);
         } catch (FileNotFoundException) { }
           catch (DirectoryNotFoundException) { }
-          catch (Exception ex) { failures++; Write("Remaining: " + p + " -- " + ex.Message); }
+          catch (Exception ex) { Write("Remaining: " + p + " -- " + ex.Message); }
     }
     static void EmptyDirectory(string p)
     {
@@ -80,11 +117,12 @@ internal static class Cleanup
             CheckAncestors(p);
             if (Directory.GetFileSystemEntries(p).Length == 0) Directory.Delete(p, false);
             else Write("Preserved nonempty directory: " + p);
-        } catch (Exception ex) { failures++; Write("Cannot remove directory: " + p + " -- " + ex.Message); }
+        } catch (Exception ex) { Write("Cannot remove directory: " + p + " -- " + ex.Message); }
     }
     static int Main(string[] args)
     {
-        if (args.Length != 3) return 2;
+        if (args.Length != 6) return 2;
+        progress = args[3];
         try {
             log = new StreamWriter(args[2], false, new UTF8Encoding(false));
             string old = Canonical(args[0]), current = Canonical(args[1]);
@@ -97,7 +135,7 @@ internal static class Cleanup
                 !IsFile(Path.Combine(current, "resources\\app.asar")) ||
                 !IsFile(Path.Combine(current, "Uninstall My Watch.exe")))
                 throw new IOException("New installation is not complete");
-            if (!Directory.Exists(old)) { Write("Old directory is absent."); return 0; }
+            if (!Directory.Exists(old)) { Write("Old directory is absent."); Event("remove", "done"); Event("scan", "done"); Event("remains", "skip"); return 0; }
             CheckAncestors(old);
             string resources = Path.Combine(old, "resources");
             if (Directory.Exists(resources)) CheckAncestors(resources);
@@ -106,13 +144,34 @@ internal static class Cleanup
                 !IsFile(Path.Combine(old, "resources\\app.asar")) &&
                 !(Path.GetFileName(old).StartsWith("My Watch", CI) && IsFile(Path.Combine(old, "uninstallerIcon.ico"))))
                 throw new IOException("No recognized old My Watch files");
-            foreach (string file in RootFiles) Remove(old, file);
-            foreach (string lang in Languages) Remove(old, "locales\\" + lang + ".pak");
+            Event("remove", "active");
+            foreach (string file in ProgramFiles()) Remove(old, file);
+            Event("remove", "done");
+            Event("scan", "active");
+            List<string> remaining = Remaining(old);
+            Event("scan", "done");
+            if (remaining.Count > 0) {
+                Event("remains", "ask");
+                if (RetryChoice(args[4], args[5], remaining.Count)) {
+                    Write("Residual cleanup explicitly approved.");
+                    Event("remains", "active");
+                    // Retain the original validated path and never broaden the allowlist.
+                    CheckAncestors(old);
+                    foreach (string file in remaining) Remove(old, file);
+                    remaining = Remaining(old);
+                    Event("remains", remaining.Count == 0 ? "done" : "warn");
+                } else {
+                    Write("Residual cleanup declined; remaining known files preserved.");
+                    Event("remains", "warn");
+                }
+            } else {
+                Event("remains", "skip");
+            }
             EmptyDirectory(Path.Combine(old, "resources"));
             EmptyDirectory(Path.Combine(old, "locales"));
             EmptyDirectory(old);
-            Write(failures == 0 ? "Known old program files removed; other files preserved." : "Some old files could not be removed.");
-            return failures == 0 ? 0 : 1;
+            Write(remaining.Count == 0 ? "Known old program files removed; other files preserved." : "Some old files could not be removed.");
+            return remaining.Count == 0 ? 0 : 1;
         } catch (Exception ex) { Write("Cleanup refused: " + ex.Message); return 2; }
         finally { if (log != null) log.Dispose(); }
     }

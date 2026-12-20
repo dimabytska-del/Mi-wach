@@ -157,7 +157,7 @@ $section = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\installS
 $source = [IO.File]::ReadAllText($section).Replace("`r`n", "`n")
 $original = 'SetOutPath $INSTDIR'
 $replacement = @'
-; MY_WATCH_RECOVERY_DESTINATION_V4
+; MY_WATCH_RECOVERY_DESTINATION_V5
 ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
 ${OrIf} ${FileExists} "$INSTDIR\resources\app.asar"
 ${OrIf} ${FileExists} "$INSTDIR\uninstallerIcon.ico"
@@ -170,15 +170,35 @@ ${If} $mwRecovered == "yes"
   StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   StrCpy $keepShortcuts "false"
 ${EndIf}
+!insertmacro MWPrepareInstallation
 SetOutPath $INSTDIR
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V4')) {
+if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V5')) {
     if (!$source.Contains($original)) { throw 'Unexpected NSIS install section.' }
-    if ($source -match 'MY_WATCH_RECOVERY_DESTINATION_V[23]') {
-        $old = [regex]'(?s); MY_WATCH_RECOVERY_DESTINATION_V[23].*?SetOutPath \$INSTDIR'
+    if ($source -match 'MY_WATCH_RECOVERY_DESTINATION_V[234]') {
+        $old = [regex]'(?s); MY_WATCH_RECOVERY_DESTINATION_V[234].*?SetOutPath \$INSTDIR'
         $source = $old.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement.Replace("`r`n", "`n")})
     } else {
         $source = $source.Replace($original, $replacement.Replace("`r`n", "`n"))
     }
     [IO.File]::WriteAllText($section, $source, (New-Object System.Text.UTF8Encoding($true)))
 }
+
+# The package is extracted into the separate final directory first, without
+# registering it. Then the old known files are cleaned and the new app is
+# registered and data restored. This prevents a failed extraction leaving no app.
+$source = [IO.File]::ReadAllText($section).Replace("`r`n", "`n")
+$registration = '!insertmacro registryAddInstallInfo'
+if (!$source.Contains('!insertmacro MWBeforeRegistration')) {
+    if (!$source.Contains($registration)) { throw 'Unexpected NSIS registry hook.' }
+    $source = $source.Replace($registration, '!insertmacro MWBeforeRegistration' + "`n" + $registration)
+    [IO.File]::WriteAllText($section, $source, (New-Object System.Text.UTF8Encoding($true)))
+}
+# Make sure all process-check call sites use the verified native check, never
+# the electron-builder force-kill fallback (including its legacy dialog).
+$running = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\include\allowOnlyOneInstallerInstance.nsh'
+$source = [IO.File]::ReadAllText($running).Replace("`r`n", "`n")
+$pattern = [regex]'(?s)!macro CHECK_APP_RUNNING\n.*?\n!macroend'
+if ($pattern.Matches($source).Count -ne 1) { throw 'Unexpected process-check template.' }
+$source = $pattern.Replace($source, '!macro CHECK_APP_RUNNING' + "`n  !insertmacro MWCheckRunning`n!macroend", 1)
+[IO.File]::WriteAllText($running, $source, (New-Object System.Text.UTF8Encoding($true)))

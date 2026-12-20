@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Diagnostics;
 using System.Reflection;
 using System.Windows.Forms;
 
@@ -127,7 +128,7 @@ internal static class SetupUI
             LabelAt(note, removal ? "Безпечне встановлення" : hasData ? "Збережені дані знайдено" : "Збережений стан не знайдено",
                 15, 13, 455, 30, 12, FontStyle.Bold, Ink);
             LabelAt(note, removal
-                ? "Спочатку встановимо нову версію. За твоєю згодою видалимо відомі програмні файли старої; особисті проєкти залишаться."
+                ? "Спочатку підготуємо нові файли й резервну копію. За твоєю згодою видалимо старі програмні файли; особисті проєкти залишаться."
                 : hasData
                 ? "Так — використати дані. Ні — почати з чистого стану. Перед змінами створимо перевірену резервну копію."
                 : "Вибір усе одно буде збережено. Якщо доступних даних немає, новий редактор почне з чистого стану. Особисті файли не видаляються.",
@@ -148,15 +149,140 @@ internal static class SetupUI
         return answer;
     }
 
+    static int AskRemains(string count)
+    {
+        int answer = 11;
+        using (Image logo = Logo())
+        using (Form form = new Form())
+        {
+            form.Text = "Nova Watch — перевірка залишків";
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false;
+            form.MinimizeBox = false;
+            form.TopMost = true;
+            form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            form.AutoScaleDimensions = new SizeF(96f, 96f);
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+            form.ClientSize = new Size(704, 430);
+            form.BackColor = Color.White;
+            Panel rail = new Panel { Location = new Point(0, 0), Size = new Size(160, 430), BackColor = Navy };
+            rail.Paint += delegate(object sender, PaintEventArgs e) { Brand(e.Graphics, rail.ClientRectangle, logo, false); };
+            form.Controls.Add(rail);
+            LabelAt(form, "Перевірка старої версії", 187, 23, 492, 25, 10.5f, FontStyle.Bold, Purple);
+            LabelAt(form, "Знайдено залишки програми", 185, 57, 494, 65, 19, FontStyle.Bold, Ink);
+            LabelAt(form, "Залишилося відомих програмних файлів: " + count + ". Спробувати видалити їх повторно?", 188, 130, 486, 63, 12, FontStyle.Regular, Muted);
+            Panel note = new Panel { Location = new Point(188, 200), Size = new Size(489, 133), BackColor = Surface };
+            form.Controls.Add(note);
+            LabelAt(note, "Важливо", 15, 11, 455, 28, 12, FontStyle.Bold, Ink);
+            LabelAt(note, "Залишки старої програми можуть заважати оновленню. Якщо файл зайнятий Windows, він може залишитися. Особисті проєкти та дані не видаляються.", 15, 43, 455, 82, 11, FontStyle.Regular, Muted);
+            Button no = Choice(form, "KeepRemains", "Ні, залишити", 188, 224, Color.White, Ink, false);
+            Button yes = Choice(form, "RemoveRemains", "Так, видалити залишки", 424, 253, Purple, Color.White, true);
+            no.Click += delegate { answer = 11; form.Close(); };
+            yes.Click += delegate { answer = 10; form.Close(); };
+            form.CancelButton = no;
+            form.Shown += delegate { no.Select(); };
+            form.ShowDialog();
+        }
+        return answer;
+    }
+
+    static void ProgressWindow(string file, int parentId, string version)
+    {
+        string[] names = { "Копіювання даних у резервну папку", "Підготовка нових файлів", "Видалення старої версії", "Перевірка залишків", "Видалення залишків", "Встановлення нової версії", "Перенесення даних у програму" };
+        string[] keys = { "backup", "prepare", "remove", "scan", "remains", "install", "restore" };
+        using (Image logo = Logo())
+        using (Form form = new Form())
+        using (Timer timer = new Timer())
+        {
+            form.Text = "Nova Watch — встановлення";
+            form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.FormBorderStyle = FormBorderStyle.FixedSingle;
+            form.MaximizeBox = false;
+            form.AutoScaleDimensions = new SizeF(96f, 96f);
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+            form.ClientSize = new Size(750, 550);
+            form.BackColor = Color.White;
+            Panel rail = new Panel { Location = new Point(0, 0), Size = new Size(164, 550), BackColor = Navy };
+            rail.Paint += delegate(object sender, PaintEventArgs e) { Brand(e.Graphics, rail.ClientRectangle, logo, false); };
+            form.Controls.Add(rail);
+            LabelAt(form, "МАЙСТЕР ВСТАНОВЛЕННЯ", 188, 19, 520, 20, 10, FontStyle.Bold, Purple);
+            Label title = LabelAt(form, "Встановлення My Watch " + version, 185, 43, 540, 43, 19, FontStyle.Bold, Ink);
+            Label summary = LabelAt(form, "Готуємо встановлення", 188, 91, 530, 24, 11, FontStyle.Regular, Muted);
+            ProgressBar bar = new ProgressBar { Location = new Point(188, 120), Size = new Size(535, 10), Minimum = 0, Maximum = keys.Length, Style = ProgressBarStyle.Continuous };
+            form.Controls.Add(bar);
+            Label[] badges = new Label[keys.Length];
+            Panel[] rows = new Panel[keys.Length];
+            for (int i = 0; i < keys.Length; i++)
+            {
+                Panel row = new Panel { Location = new Point(188, 148 + i * 48), Size = new Size(535, 43), BackColor = Surface };
+                rows[i] = row;
+                form.Controls.Add(row);
+                LabelAt(row, (i + 1).ToString("00"), 12, 12, 32, 24, 10, FontStyle.Bold, Purple);
+                LabelAt(row, names[i], 47, 11, 336, 25, 10.5f, FontStyle.Regular, Ink);
+                badges[i] = LabelAt(row, "Очікування", 382, 11, 142, 25, 10, FontStyle.Bold, Muted);
+                badges[i].TextAlign = ContentAlignment.MiddleRight;
+            }
+            LabelAt(form, "Резервні копії: My Watch Backups • Не вимикайте комп’ютер.", 188, 510, 535, 28, 9.5f, FontStyle.Regular, Muted);
+            int doneTicks = 0;
+            timer.Interval = 250;
+            timer.Tick += delegate {
+                try {
+                    using (Process p = Process.GetProcessById(parentId)) if (p.HasExited) { form.Close(); return; }
+                } catch { form.Close(); return; }
+                string[] states = new string[keys.Length];
+                bool finished = false;
+                try {
+                    using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(stream)) {
+                        string line;
+                        while ((line = reader.ReadLine()) != null) {
+                            string[] parts = line.Split('|');
+                            if (parts.Length != 2) continue;
+                            if (parts[0] == "finish" && parts[1] == "done") finished = true;
+                            int index = Array.IndexOf(keys, parts[0]);
+                            if (index >= 0) states[index] = parts[1];
+                        }
+                    }
+                } catch (IOException) { return; }
+                  catch (UnauthorizedAccessException) { return; }
+                int complete = 0;
+                string current = null;
+                for (int i = 0; i < states.Length; i++) {
+                    string value = states[i] ?? "";
+                    if (value == "done") { badges[i].Text = "Готово"; badges[i].ForeColor = Color.FromArgb(22, 126, 91); complete++; }
+                    else if (value == "skip") { badges[i].Text = "Пропущено"; badges[i].ForeColor = Muted; complete++; }
+                    else if (value == "warn") { badges[i].Text = "Залишки / увага"; badges[i].ForeColor = Color.FromArgb(166, 96, 20); complete++; }
+                    else if (value == "ask") { badges[i].Text = "Потрібна згода"; badges[i].ForeColor = Purple; current = "Очікування дозволу на видалення залишків"; }
+                    else if (value == "active") { badges[i].Text = "Виконується"; badges[i].ForeColor = Purple; current = names[i]; }
+                    else { badges[i].Text = "Очікування"; badges[i].ForeColor = Muted; }
+                    rows[i].BackColor = value == "active" || value == "ask" ? Color.FromArgb(236, 228, 255) : Surface;
+                }
+                bar.Value = Math.Min(complete, bar.Maximum);
+                summary.Text = current ?? (complete + " із " + keys.Length + " етапів завершено або пропущено");
+                if (finished) {
+                    title.Text = "Встановлення завершено";
+                    summary.Text = "Перевірте повідомлення майстра.";
+                    if (++doneTicks >= 5) { timer.Stop(); form.Close(); }
+                }
+            };
+            form.Shown += delegate { timer.Start(); };
+            Application.Run(form);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
         try
         {
             if (args.Length == 2 && args[0] == "--art") { Art(args[1]); return 0; }
-            if (args.Length != 4 || (args[0] != "remove" && args[0] != "migrate")) return 12;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length == 2 && args[0] == "--remains") return AskRemains(args[1]);
+            if (args.Length == 4 && args[0] == "--progress") { ProgressWindow(args[1], Int32.Parse(args[2]), args[3]); return 0; }
+            if (args.Length != 4 || (args[0] != "remove" && args[0] != "migrate")) return 12;
             return Ask(args[0], args[1], args[2] == "1", args[3] == "1");
         }
         catch (Exception ex)
