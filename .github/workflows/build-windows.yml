@@ -18,6 +18,32 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm test
+      - name: Use a maintained NSIS System plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # electron-builder 25 bundles NSIS System.dll from 2018; the Windows
+          # crash report identifies that DLL, 0xc0000005 at offset 0x1581.
+          # Retrieve the approved, version-pinned official NSIS portable archive
+          # from Chocolatey and replace only System.dll, preserving all other
+          # electron-builder-specific compiler/plugins and elevation support.
+          choco install nsis.portable --version=3.11.0 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS 3.11 portable install failed' }
+          $pkg = Join-Path $env:ChocolateyInstall 'lib\nsis.portable'
+          $plugin = Get-ChildItem $pkg -Filter System.dll -Recurse |
+            Where-Object { $_.FullName -like '*\Plugins\x86-unicode\System.dll' } | Select-Object -First 1
+          if (!$plugin) { throw 'Official NSIS x86-unicode System plugin not found' }
+          node -e "require('app-builder-lib/out/binDownload').getBinFromUrl('nsis','3.0.4.1','VKMiizYdmNdJOWpRGz4trl4lD++BvYP2irAXpMilheUP0pc93iKlWAoP843Vlraj8YG19CVn0j+dCo/hURz9+Q==').then(p=>require('fs').writeFileSync('nsis-base-path.txt',p)).catch(e=>{console.error(e);process.exit(1)})"
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to obtain electron-builder NSIS base' }
+          $base = (Get-Content 'nsis-base-path.txt' -Raw).Trim()
+          Remove-Item 'nsis-base-path.txt'
+          $custom = Join-Path $env:RUNNER_TEMP 'mywatch-nsis-maintained'
+          Copy-Item $base $custom -Recurse
+          $dest = Join-Path $custom 'Plugins\x86-unicode\System.dll'
+          if (!(Test-Path $dest)) { throw 'Expected builder System.dll not found' }
+          Copy-Item $plugin.FullName $dest -Force
+          Write-Host "Updated System.dll SHA256: $((Get-FileHash $dest -Algorithm SHA256).Hash)"
+          "ELECTRON_BUILDER_NSIS_DIR=$custom" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - run: npm run dist
       - name: Smoke test installer on a custom drive path
         shell: pwsh
