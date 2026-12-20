@@ -14,7 +14,7 @@ test('editor and settings survive write, reload and verified backup', async () =
     };
     const code = await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
     const context = vm.createContext({require: name => name==='electron'?electron:name==='./release'?require('../release'):require(name),__dirname:path.join(__dirname,'..'),Buffer,console,URL,process,setTimeout,clearTimeout,setInterval,clearInterval});
-    vm.runInContext(code+'\n;globalThis.testApi = {readData,writeData,safetyBackup,checkData,checkEditor,serial};',context);
+    vm.runInContext(code+'\n;globalThis.testApi = {readData,writeData,safetyBackup,checkData,checkEditor,serial,applyInstallMigration};',context);
     const api = context.testApi;
     const data = await api.readData();
     data.language='en';
@@ -27,5 +27,27 @@ test('editor and settings survive write, reload and verified backup', async () =
     assert.throws(()=>api.checkEditor({...data.appMemory.editor,width:1001}));
     assert.throws(()=>api.checkData({...data,language:'unknown'}));
     assert.throws(()=>api.checkEditor({...data.appMemory.editor,bgImg:'https://example.com/image.png'}));
+    const markerDir = path.join(temp,'My Watch Setup');
+    await fs.mkdir(markerDir);
+    const marker = path.join(markerDir,'migration-choice.txt');
+    const original = path.join(temp,'userData','my-watch-data.json');
+    await fs.writeFile(marker,'reuse');
+    assert.equal(await api.applyInstallMigration(),'reuse');
+    assert.equal((await api.readData()).language,'en');
+    await fs.writeFile(marker,'fresh');
+    assert.equal(await api.applyInstallMigration(),'fresh');
+    assert.equal((await api.readData()).language,'uk');
+    await assert.rejects(fs.stat(original), {code:'ENOENT'});
+    const previous = (await fs.readdir(path.dirname(original))).find(n=>n.startsWith('my-watch-data.previous-'));
+    assert.equal(JSON.parse(await fs.readFile(path.join(path.dirname(original),previous),'utf8')).language,'en');
+    const legacy = path.join(temp,'mi-wach','my-watch-data.json');
+    await fs.mkdir(path.dirname(legacy));
+    await fs.writeFile(legacy,JSON.stringify(data));
+    await fs.writeFile(marker,'reuse');
+    assert.equal(await api.applyInstallMigration(),'reuse');
+    assert.equal((await api.readData()).language,'en');
+    assert.equal(JSON.parse(await fs.readFile(legacy,'utf8')).language,'en');
+    assert.equal(await api.applyInstallMigration(),null);
+
   } finally { await fs.rm(temp,{recursive:true,force:true}); }
 });
