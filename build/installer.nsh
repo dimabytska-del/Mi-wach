@@ -25,6 +25,12 @@
 !macroend
 
 !ifndef BUILD_UNINSTALLER
+!macro customWelcomePage
+  !define MUI_WELCOMEPAGE_TITLE "Nova Watch — My Watch ${VERSION}"
+  !define MUI_WELCOMEPAGE_TEXT "Вітаємо в майстрі встановлення Nova Watch.$\r$\n$\r$\nПідготуй власні циферблати для годинника. Обери диск і папку встановлення на наступному кроці.$\r$\n$\r$\nНатисни Далі, щоб продовжити."
+  !insertmacro MUI_PAGE_WELCOME
+!macroend
+
 Var mwUserDir
 Var mwMachineDir
 Var mwUserUninstall
