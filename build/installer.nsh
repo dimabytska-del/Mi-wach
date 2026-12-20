@@ -1,5 +1,5 @@
 ﻿; My Watch: diagnose registered installs, ask separately about data and removal.
-; Cleanup is selective and happens after the new app is installed.
+; Backup first, stage new files, then selectively clean up before registration.
 ; Native process enumeration: no localized tasklist text and no forced termination.
 ; Expanded in both the installer and the newly generated uninstaller.
 !macro MWCheckRunning
@@ -8,7 +8,7 @@
     ${If} $R0 == 603
       ${ExitDo}
     ${ElseIf} $R0 == 0
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "My Watch ще працює. Закрийте його повністю (також у системному треї). Збережіть проєкт перед закриттям. Натисніть Повторити після виходу." /SD IDCANCEL IDRETRY +3
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "My Watch ще працює. Збережіть проєкт. Біля годинника Windows відкрийте приховані значки, натисніть правою кнопкою My Watch та оберіть «Вийти повністю». Після виходу натисніть Повторити. Інсталятор не завершує програму примусово." /SD IDCANCEL IDRETRY +3
       SetErrorLevel 2
       Quit
     ${Else}
@@ -52,6 +52,11 @@ Var mwCleanupResult
 Var mwCleanupFailed
 Var mwOldDetected
 Var mwConsentResult
+Var mwProgressPath
+Var mwBackupSource
+Var mwBackupHash
+Var mwRemainsPolicy
+Var mwRestoreFailed
 
 !macro MWBackupFile SOURCE TAG
   ${If} ${FileExists} "${SOURCE}"
@@ -76,7 +81,11 @@ Var mwConsentResult
       SetErrorLevel 1
       Quit
     mw_backup_ok_${TAG}:
-      DetailPrint "Verified data backup: $R1"
+      DetailPrint "Резервна копія: $R1"
+    ${If} $mwBackupSource == ""
+      StrCpy $mwBackupSource "$R1\my-watch-data.json"
+      StrCpy $mwBackupHash $R3
+    ${EndIf}
   ${EndIf}
 !macroend
 
@@ -152,10 +161,7 @@ Function MWAskConsents
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ; Nothing is copied until both decisions have been made. Personal files and
-  ; unrelated application data are never removed by the installer.
-  !insertmacro MWBackupFile "$APPDATA\My Watch\my-watch-data.json" primary
-  !insertmacro MWBackupFile "$APPDATA\mi-wach\my-watch-data.json" legacy
+  ; Backup is performed only after the user starts the actual installation.
   ${If} $installMode == "all"
     SetShellVarContext all
   ${EndIf}
@@ -163,6 +169,9 @@ FunctionEnd
 !macroend
 
 !macro customInit
+  StrCpy $mwBackupSource ""
+  StrCpy $mwBackupHash ""
+  StrCpy $mwRestoreFailed "no"
   StrCpy $mwMigrationChoice ""
   StrCpy $mwHasData "0"
   StrCpy $mwOldDetected "0"
@@ -196,10 +205,51 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro MWStage STEP STATE TEXT
+  DetailPrint "${TEXT}"
+  ClearErrors
+  FileOpen $R8 "$mwProgressPath" a
+  ${IfNot} ${Errors}
+    FileWrite $R8 "${STEP}|${STATE}$\r$\n"
+    FileClose $R8
+  ${EndIf}
+  ClearErrors
+!macroend
+
+!macro MWPrepareInstallation
+  SetDetailsPrint both
+  SetDetailsView show
+  InitPluginsDir
+  StrCpy $mwProgressPath "$PLUGINSDIR\installation-progress.txt"
+  Delete "$mwProgressPath"
+  !insertmacro MWStage backup active "Копіювання даних у резервну папку..."
+  ${IfNot} ${Silent}
+    ${IfNot} ${FileExists} "$PLUGINSDIR\MWSetupUI.exe"
+      File "/oname=$PLUGINSDIR\MWSetupUI.exe" "${BUILD_RESOURCES_DIR}\generated\SetupUI.exe"
+    ${EndIf}
+    System::Call 'kernel32::GetCurrentProcessId() i .r9'
+    Exec '"$PLUGINSDIR\MWSetupUI.exe" --progress "$mwProgressPath" $9 ${VERSION}'
+    ClearErrors
+  ${EndIf}
+  SetShellVarContext current
+  !insertmacro MWCheckRunning
+  !insertmacro MWBackupFile "$APPDATA\My Watch\my-watch-data.json" primary
+  !insertmacro MWBackupFile "$APPDATA\mi-wach\my-watch-data.json" legacy
+  ${If} $mwBackupSource == ""
+    !insertmacro MWStage backup skip "Збережених даних для копіювання не знайдено."
+  ${Else}
+    !insertmacro MWStage backup done "Дані скопійовано в резервну папку та перевірено."
+  ${EndIf}
+  ${If} $installMode == "all"
+    SetShellVarContext all
+  ${EndIf}
+  !insertmacro MWStage prepare active "Підготовка нових файлів у безпечній папці..."
+!macroend
+
 !macro MWCleanupFolder FOLDER TAG
   ${If} "${FOLDER}" != ""
     ClearErrors
-    ExecWait '"$PLUGINSDIR\MWCleanup.exe" "${FOLDER}" "$INSTDIR" "$APPDATA\My Watch Setup\cleanup-${TAG}.txt"' $mwCleanupResult
+    ExecWait '"$PLUGINSDIR\MWCleanup.exe" "${FOLDER}" "$INSTDIR" "$APPDATA\My Watch Setup\cleanup-${TAG}.txt" "$mwProgressPath" $mwRemainsPolicy "$PLUGINSDIR\MWSetupUI.exe"' $mwCleanupResult
     ${If} ${Errors}
     ${OrIf} $mwCleanupResult != 0
       StrCpy $mwCleanupFailed "yes"
@@ -207,12 +257,103 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; Save the decision only after extraction and registration succeeded.
-!macro customInstall
-  ${If} $mwMigrationChoice != ""
+; New executable and app.asar are already staged; finish registration only
+; after the user-approved cleanup. Never use an old uninstaller.
+!macro MWBeforeRegistration
+  !insertmacro MWStage prepare done "Нові файли підготовлено."
+  StrCpy $mwCleanupFailed "no"
+  ${If} $mwRecovered == "yes"
+  ${AndIf} $mwRemovalConsent == "yes"
     SetShellVarContext current
-    ClearErrors
     CreateDirectory "$APPDATA\My Watch Setup"
+    !insertmacro MWStage remove active "Видалення старої версії..."
+    !insertmacro MWCheckRunning
+    StrCpy $mwRemainsPolicy "ask"
+    ${If} ${Silent}
+      StrCpy $mwRemainsPolicy "keep"
+      ${GetParameters} $R5
+      ClearErrors
+      ${GetOptions} $R5 "/MWREMOVEREMAINS" $R6
+      ${IfNot} ${Errors}
+        StrCpy $mwRemainsPolicy "retry"
+      ${EndIf}
+    ${EndIf}
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\MWCleanup.exe" "${BUILD_RESOURCES_DIR}\generated\Cleanup.exe"
+    !insertmacro MWCleanupFolder "$mwRecoveryUserDir" user
+    ${If} $mwRecoveryMachineDir != $mwRecoveryUserDir
+      !insertmacro MWCleanupFolder "$mwRecoveryMachineDir" machine
+    ${EndIf}
+    ${If} $mwRecoveryExtraDir != $mwRecoveryUserDir
+    ${AndIf} $mwRecoveryExtraDir != $mwRecoveryMachineDir
+      !insertmacro MWCleanupFolder "$mwRecoveryExtraDir" extra
+    ${EndIf}
+    ${If} $mwRecoveryUserDir == ""
+    ${AndIf} $mwRecoveryMachineDir == ""
+    ${AndIf} $mwRecoveryExtraDir == ""
+      StrCpy $mwCleanupFailed "yes"
+    ${EndIf}
+    !insertmacro MWStage remove done "Видалення відомих програмних файлів завершено."
+    !insertmacro MWStage scan done "Перевірка залишків завершена."
+    ${If} $mwCleanupFailed == "yes"
+      !insertmacro MWStage remains warn "Деякі старі файли залишилися. Нову версію завершимо в окремій папці."
+    ${EndIf}
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
+  ${Else}
+    !insertmacro MWStage remove skip "Видалення старої версії пропущено."
+    !insertmacro MWStage scan skip "Перевірку залишків пропущено."
+    !insertmacro MWStage remains skip "Видалення залишків пропущено."
+  ${EndIf}
+  !insertmacro MWStage install active "Встановлення нової версії: реєстрація та ярлики..."
+!macroend
+
+; Transfer real saved data from the verified backup into the user's app data
+; before the finish page. Never overwrite an unexpected different data file.
+!macro MWRestoreData
+  ${If} $mwMigrationChoice == "reuse"
+  ${AndIf} $mwBackupSource != ""
+    !insertmacro MWStage restore active "Перенесення даних із резервної папки..."
+    ${StdUtils.HashFile} $R2 "SHA2-512" "$mwBackupSource"
+    ${If} $R2 != $mwBackupHash
+      Goto mw_restore_error
+    ${EndIf}
+    ${If} ${FileExists} "$APPDATA\My Watch\my-watch-data.json"
+      ${StdUtils.HashFile} $R2 "SHA2-512" "$APPDATA\My Watch\my-watch-data.json"
+      ${If} $R2 != $mwBackupHash
+        Goto mw_restore_error
+      ${EndIf}
+    ${Else}
+      ClearErrors
+      CreateDirectory "$APPDATA\My Watch"
+      CopyFiles /SILENT "$mwBackupSource" "$APPDATA\My Watch"
+      IfErrors mw_restore_error
+      ${StdUtils.HashFile} $R2 "SHA2-512" "$APPDATA\My Watch\my-watch-data.json"
+      ${If} $R2 != $mwBackupHash
+        Goto mw_restore_error
+      ${EndIf}
+    ${EndIf}
+    !insertmacro MWStage restore done "Дані для нової версії перенесено та перевірено."
+    Goto mw_restore_done
+    mw_restore_error:
+      StrCpy $mwRestoreFailed "yes"
+      !insertmacro MWStage restore warn "Не вдалося перевірити перенесення: резервна копія збережена."
+    mw_restore_done:
+  ${Else}
+    !insertmacro MWStage restore skip "Перенесення даних пропущено за вибором або даних немає."
+  ${EndIf}
+!macroend
+
+; Registration succeeded. Persist the migration decision, report and log.
+!macro customInstall
+  !insertmacro MWStage install done "Нова версія встановлена, ярлики створено."
+  SetShellVarContext current
+  CreateDirectory "$APPDATA\My Watch Setup"
+  !insertmacro MWRestoreData
+  ${If} $mwMigrationChoice != ""
+  ${AndIf} $mwRestoreFailed != "yes"
+    ClearErrors
     FileOpen $R1 "$APPDATA\My Watch Setup\migration-choice.txt" w
     IfErrors mw_marker_failed
     FileWrite $R1 "$mwMigrationChoice"
@@ -223,51 +364,30 @@ FunctionEnd
       FileClose $R1
       Delete "$APPDATA\My Watch Setup\migration-choice.txt"
     mw_marker_failed:
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Нову програму встановлено, але не вдалося записати вибір перенесення даних. Старі дані залишено без змін." /SD IDOK
+      StrCpy $mwRestoreFailed "yes"
+      !insertmacro MWStage restore warn "Не вдалося записати вибір перенесення."
     mw_marker_done:
-    ${If} $installMode == "all"
-      SetShellVarContext all
-    ${EndIf}
   ${EndIf}
   ${If} $mwRecovered == "yes"
-    SetShellVarContext current
-    CreateDirectory "$APPDATA\My Watch Setup"
-    StrCpy $mwCleanupFailed "no"
-    ${If} $mwRemovalConsent == "yes"
-      InitPluginsDir
-      File "/oname=$PLUGINSDIR\MWCleanup.exe" "${BUILD_RESOURCES_DIR}\generated\Cleanup.exe"
-      !insertmacro MWCleanupFolder "$mwRecoveryUserDir" user
-      ${If} $mwRecoveryMachineDir != $mwRecoveryUserDir
-        !insertmacro MWCleanupFolder "$mwRecoveryMachineDir" machine
-      ${EndIf}
-      ${If} $mwRecoveryExtraDir != $mwRecoveryUserDir
-      ${AndIf} $mwRecoveryExtraDir != $mwRecoveryMachineDir
-        !insertmacro MWCleanupFolder "$mwRecoveryExtraDir" extra
-      ${EndIf}
-      ${If} $mwRecoveryUserDir == ""
-      ${AndIf} $mwRecoveryMachineDir == ""
-      ${AndIf} $mwRecoveryExtraDir == ""
-        StrCpy $mwCleanupFailed "yes"
-      ${EndIf}
-    ${EndIf}
     ClearErrors
     FileOpen $R1 "$APPDATA\My Watch Setup\recovery-previous.txt" w
     ${IfNot} ${Errors}
       FileWrite $R1 "New install: $INSTDIR$\r$\nPrevious user install: $mwRecoveryUserDir$\r$\nPrevious machine install: $mwRecoveryMachineDir$\r$\nOther old folder: $mwRecoveryExtraDir$\r$\nRemoval consent: $mwRemovalConsent$\r$\nCleanup failed: $mwCleanupFailed$\r$\nDo not run an old uninstaller."
       FileClose $R1
     ${EndIf}
-    ${If} $mwRemovalConsent == "yes"
-      ${If} $mwCleanupFailed == "yes"
-        MessageBox MB_OK|MB_ICONEXCLAMATION "Нову версію встановлено: $INSTDIR$\r$\nНе всі старі файли вдалося видалити. Можливо, їх заблоковано або папка небезпечна. Діагностика: $APPDATA\My Watch Setup\cleanup-*.txt. Відкривайте новий ярлик; не запускайте старі деінсталятори." /SD IDOK
-      ${Else}
-        MessageBox MB_OK|MB_ICONINFORMATION "Нову версію встановлено: $INSTDIR$\r$\nВідомі програмні файли старої версії видалено. Особисті файли та дані збережено." /SD IDOK
-      ${EndIf}
-    ${Else}
-      MessageBox MB_OK|MB_ICONINFORMATION "My Watch встановлено в окрему папку: $INSTDIR$\r$\nЗа вашим вибором старі файли залишено. Відкривайте новий ярлик. Не запускайте старі деінсталятори." /SD IDOK
-    ${EndIf}
-    ${If} $installMode == "all"
-      SetShellVarContext all
-    ${EndIf}
+  ${EndIf}
+  !insertmacro MWStage finish done "Встановлення завершено."
+  CopyFiles /SILENT "$mwProgressPath" "$APPDATA\My Watch Setup"
+  ClearErrors
+  ${If} $mwRestoreFailed == "yes"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Нову версію встановлено, але перенесення даних не завершено. Резервна копія збережена у My Watch Backups." /SD IDOK
+  ${EndIf}
+  ${If} $mwRecovered == "yes"
+  ${AndIf} $mwCleanupFailed == "yes"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Нову версію встановлено: $INSTDIR$\r$\nДеякі старі файли залишилися. Діагностика: $APPDATA\My Watch Setup\cleanup-*.txt. Відкривайте новий ярлик; не запускайте старі деінсталятори." /SD IDOK
+  ${EndIf}
+  ${If} $installMode == "all"
+    SetShellVarContext all
   ${EndIf}
 !macroend
 !endif
