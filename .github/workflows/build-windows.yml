@@ -109,13 +109,18 @@ jobs:
           Set-ItemProperty -LiteralPath $newRegistry.PSPath -Name DisplayVersion -Value '1.2.2'
           Remove-Item -LiteralPath $firstUninstaller -Force
           Remove-Item -LiteralPath (Join-Path $firstDir 'resources\app.asar') -Force
+          $secondTarget = Join-Path (Split-Path $target -Parent) 'MyWatchRecovery'
           $lockedDll = Join-Path $firstDir 'ffmpeg.dll'
           $locked = [IO.File]::Open($lockedDll, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
           try {
-            $recovery = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$firstDir" -Wait -PassThru
+            $recovery = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$secondTarget" -Wait -PassThru
             if ($recovery.ExitCode -ne 0) { throw "Separate recovery install failed: $($recovery.ExitCode)" }
           } finally { $locked.Dispose() }
-          $recoveredDir = "$firstDir - 1.2.4"
+          $newPathLine = Get-Content $record | Where-Object { $_ -like 'New install: *' } | Select-Object -First 1
+          if (!$newPathLine) { throw 'New installation path missing from recovery record' }
+          $recoveredDir = $newPathLine.Substring('New install: '.Length)
+          Write-Host "Actual new install directory: $recoveredDir"
+          if ($recoveredDir -eq $firstDir -or $recoveredDir.StartsWith("$firstDir\", [StringComparison]::OrdinalIgnoreCase) -or $recoveredDir -notlike "$secondTarget*") { throw "Recovery did not honor safe selected path: $recoveredDir" }
           $recoveredExe = Join-Path $recoveredDir 'My Watch.exe'
           $recoveredUninstaller = Join-Path $recoveredDir 'Uninstall My Watch.exe'
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe')) {
