@@ -29,7 +29,7 @@ if ($art.ExitCode -ne 0 -or !(Test-Path (Join-Path $outputDir 'installerHeader.b
 $template = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\include\installUtil.nsh'
 $source = [IO.File]::ReadAllText($template).Replace("`r`n", "`n")
 $replacement = @'
-; MY_WATCH_RECOVERY_V5
+; MY_WATCH_RECOVERY_V6
 !insertmacro MWDefineConsentFunction
 Function MWRecoverInstall
   ${If} $mwAllowRecovery != "yes"
@@ -44,61 +44,56 @@ Function MWRecoverInstall
   ${Else}
     StrCpy $mwRecoveryExtraDir $mwRecoveryOldDir
   ${EndIf}
-  ${If} $mwRecovered != "yes"
-    GetFullPathName $mwRecoveryBase "$INSTDIR"
-    StrCpy $mwRecoveryCount 0
-    ${Do}
-      StrCpy $mwRecoveryTarget "$mwRecoveryBase - ${VERSION}"
-      ${If} $mwRecoveryCount != 0
-        StrCpy $mwRecoveryTarget "$mwRecoveryTarget-$mwRecoveryCount"
-      ${EndIf}
-      ${IfNot} ${FileExists} "$mwRecoveryTarget"
-      ${AndIfNot} ${FileExists} "$mwRecoveryTarget\*.*"
-        ${ExitDo}
-      ${EndIf}
-      IntOp $mwRecoveryCount $mwRecoveryCount + 1
-      ${If} $mwRecoveryCount > 100
-        Goto mw_recovery_unsafe
-      ${EndIf}
-    ${Loop}
-    ; Never place the recovered app inside either registered old directory.
-    StrCpy $R1 ""
-    StrCpy $R2 ""
-    StrCpy $R3 ""
-    ${If} $mwUserDir != ""
-      GetFullPathName $R1 "$mwUserDir"
-    ${EndIf}
-    ${If} $mwMachineDir != ""
-      GetFullPathName $R2 "$mwMachineDir"
-    ${EndIf}
-    ${If} $mwRecoveryOldDir != ""
-      GetFullPathName $R3 "$mwRecoveryOldDir"
-    ${EndIf}
-    StrCpy $R4 $mwRecoveryTarget
-    ${Do}
-      ${If} $R4 == ""
-        ${ExitDo}
-      ${EndIf}
-      ${If} $R4 == $R1
-      ${OrIf} $R4 == $R2
-      ${OrIf} $R4 == $R3
-        Goto mw_recovery_unsafe
-      ${EndIf}
-      ${GetParent} "$R4" $R5
-      ${If} $R5 == $R4
-        ${ExitDo}
-      ${EndIf}
-      StrCpy $R4 $R5
-    ${Loop}
-    StrCpy $INSTDIR $mwRecoveryTarget
-    StrCpy $mwRecovered "yes"
-    DetailPrint "Separate recovery install: $INSTDIR"
-  ${EndIf}
+  StrCpy $mwRecovered "yes"
   StrCpy $R0 0
   ClearErrors
   Return
+FunctionEnd
+
+Function MWChooseDestination
+  GetFullPathName $mwRecoveryBase "$INSTDIR"
+  StrCpy $INSTDIR "$mwRecoveryBase"
+  StrCpy $mwStaged "no"
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\MWSetupUI.exe" "${BUILD_RESOURCES_DIR}\generated\SetupUI.exe"
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\MWSetupUI.exe" --path-policy "$INSTDIR" "$mwUserDir" "$mwMachineDir" "$mwRecoveryUserDir" "$mwRecoveryMachineDir" "$mwRecoveryExtraDir"' $mwConsentResult
+  ${If} ${Errors}
+    Goto mw_recovery_unsafe
+  ${EndIf}
+  ${If} $mwConsentResult == 0
+    Return
+  ${ElseIf} $mwConsentResult != 1
+    Goto mw_recovery_unsafe
+  ${EndIf}
+  ; Same old directory: extract safely beside it, and return to the exact
+  ; requested path after approved cleanup if it is completely vacant.
+  StrCpy $mwRecoveryCount 0
+  ${Do}
+    StrCpy $mwRecoveryTarget "$mwRecoveryBase - ${VERSION}"
+    ${If} $mwRecoveryCount != 0
+      StrCpy $mwRecoveryTarget "$mwRecoveryTarget-$mwRecoveryCount"
+    ${EndIf}
+    ${IfNot} ${FileExists} "$mwRecoveryTarget"
+    ${AndIfNot} ${FileExists} "$mwRecoveryTarget\*.*"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $mwRecoveryCount $mwRecoveryCount + 1
+    ${If} $mwRecoveryCount > 100
+      Goto mw_recovery_unsafe
+    ${EndIf}
+  ${Loop}
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\MWSetupUI.exe" --path-policy "$mwRecoveryTarget" "$mwUserDir" "$mwMachineDir" "$mwRecoveryUserDir" "$mwRecoveryMachineDir" "$mwRecoveryExtraDir"' $mwConsentResult
+  ${If} ${Errors}
+  ${OrIf} $mwConsentResult != 0
+    Goto mw_recovery_unsafe
+  ${EndIf}
+  StrCpy $INSTDIR "$mwRecoveryTarget"
+  StrCpy $mwStaged "yes"
+  Return
   mw_recovery_unsafe:
-    MessageBox MB_OK|MB_ICONSTOP "Не вдалося вибрати окрему безпечну папку. Запустіть інсталятор ще раз та оберіть нову папку поза старою інсталяцією, на потрібному диску." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Не вдалося безпечно використати обрану папку: $mwRecoveryBase. Оберіть порожню папку на потрібному диску, яка не містить іншої інсталяції й не є вкладеною в неї." /SD IDOK
     SetErrorLevel 2
     Quit
 FunctionEnd
@@ -143,8 +138,8 @@ Function uninstallOldVersion
   Call MWRecoverInstall
 FunctionEnd
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_V5')) {
-    $regex = [regex]'(?s)(?:; MY_WATCH_RECOVERY_V[234]\nFunction MWRecoverInstall\n.*?\nFunctionEnd\n\n)?Function uninstallOldVersion\n.*?\nFunctionEnd'
+if (!$source.Contains('MY_WATCH_RECOVERY_V6')) {
+    $regex = [regex]'(?s)(?:; MY_WATCH_RECOVERY_V[2345]\n.*?\n)?Function uninstallOldVersion\n.*?\nFunctionEnd'
     if ($regex.Matches($source).Count -ne 1) { throw 'Unexpected NSIS uninstall function.' }
     $replacement = $replacement.Replace("`r`n", "`n")
     $source = $regex.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement}, 1)
@@ -157,7 +152,7 @@ $section = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\installS
 $source = [IO.File]::ReadAllText($section).Replace("`r`n", "`n")
 $original = 'SetOutPath $INSTDIR'
 $replacement = @'
-; MY_WATCH_RECOVERY_DESTINATION_V5
+; MY_WATCH_RECOVERY_DESTINATION_V6
 ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
 ${OrIf} ${FileExists} "$INSTDIR\resources\app.asar"
 ${OrIf} ${FileExists} "$INSTDIR\uninstallerIcon.ico"
@@ -166,17 +161,16 @@ ${OrIf} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
   StrCpy $mwRecoveryScope "other"
   Call MWRecoverInstall
 ${EndIf}
-${If} $mwRecovered == "yes"
-  StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  StrCpy $keepShortcuts "false"
-${EndIf}
+Call MWChooseDestination
+StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+StrCpy $keepShortcuts "false"
 !insertmacro MWPrepareInstallation
 SetOutPath $INSTDIR
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V5')) {
+if (!$source.Contains('MY_WATCH_RECOVERY_DESTINATION_V6')) {
     if (!$source.Contains($original)) { throw 'Unexpected NSIS install section.' }
-    if ($source -match 'MY_WATCH_RECOVERY_DESTINATION_V[234]') {
-        $old = [regex]'(?s); MY_WATCH_RECOVERY_DESTINATION_V[234].*?SetOutPath \$INSTDIR'
+    if ($source -match 'MY_WATCH_RECOVERY_DESTINATION_V[2345]') {
+        $old = [regex]'(?s); MY_WATCH_RECOVERY_DESTINATION_V[2345].*?SetOutPath \$INSTDIR'
         $source = $old.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement.Replace("`r`n", "`n")})
     } else {
         $source = $source.Replace($original, $replacement.Replace("`r`n", "`n"))
@@ -192,6 +186,23 @@ $registration = '!insertmacro registryAddInstallInfo'
 if (!$source.Contains('!insertmacro MWBeforeRegistration')) {
     if (!$source.Contains($registration)) { throw 'Unexpected NSIS registry hook.' }
     $source = $source.Replace($registration, '!insertmacro MWBeforeRegistration' + "`n" + $registration)
+    [IO.File]::WriteAllText($section, $source, (New-Object System.Text.UTF8Encoding($true)))
+}
+# Preserve exactly the folder entered on the assisted installer page.
+$assisted = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\assistedInstaller.nsh'
+$source = [IO.File]::ReadAllText($assisted).Replace("`r`n", "`n")
+$directoryFunction = [regex]'(?s)Function instFilesPre\n.*?\n    FunctionEnd'
+if ($directoryFunction.Matches($source).Count -ne 1) { throw 'Unexpected assisted directory template.' }
+$source = $directoryFunction.Replace($source, "Function instFilesPre`n      ; Preserve the selected install directory.`n    FunctionEnd", 1)
+[IO.File]::WriteAllText($assisted, $source, (New-Object System.Text.UTF8Encoding($true)))
+
+# Apply choices before registration completes; launch the exact installed EXE
+# instead of potentially following a retained shortcut for an old version.
+$source = [IO.File]::ReadAllText($section).Replace("`r`n", "`n")
+$shortcuts = [regex]'(?s)!insertmacro addStartMenuLink \$keepShortcuts\n!insertmacro addDesktopLink \$keepShortcuts\n\n\$\{if\} \$\{FileExists\} "\$newStartMenuLink".*?\$\{endIf\}'
+if (!$source.Contains('!insertmacro MWApplyShortcuts')) {
+    if ($shortcuts.Matches($source).Count -ne 1) { throw 'Unexpected NSIS shortcuts template.' }
+    $source = $shortcuts.Replace($source, '!insertmacro MWApplyShortcuts', 1)
     [IO.File]::WriteAllText($section, $source, (New-Object System.Text.UTF8Encoding($true)))
 }
 # Make sure all process-check call sites use the verified native check, never

@@ -149,6 +149,138 @@ internal static class SetupUI
         return answer;
     }
 
+    static CheckBox ShortcutOption(Control parent, string name, string text, string detail, int y)
+    {
+        Panel card = new Panel { Location = new Point(188, y), Size = new Size(489, 70), BackColor = Surface };
+        parent.Controls.Add(card);
+        CheckBox option = new CheckBox { Name = name, AccessibleName = text, Text = text,
+            Location = new Point(15, 8), Size = new Size(460, 28), Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
+            ForeColor = Ink, BackColor = Surface, Cursor = Cursors.Hand };
+        card.Controls.Add(option);
+        LabelAt(card, detail, 36, 36, 435, 30, 9.5f, FontStyle.Regular, Muted);
+        return option;
+    }
+
+    static int AskShortcuts(string path, bool staged, bool remove)
+    {
+        int answer = 12;
+        using (Image logo = Logo())
+        using (Form form = new Form())
+        {
+            form.Text = "Nova Watch — параметри встановлення";
+            form.Name = "MWShortcutConsent";
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false;
+            form.MinimizeBox = false;
+            form.TopMost = true;
+            form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            form.AutoScaleDimensions = new SizeF(96f, 96f);
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+            form.ClientSize = new Size(704, 548);
+            form.BackColor = Color.White;
+            Panel rail = new Panel { Location = new Point(0, 0), Size = new Size(160, 548), BackColor = Navy };
+            rail.Paint += delegate(object sender, PaintEventArgs e) { Brand(e.Graphics, rail.ClientRectangle, logo, false); };
+            form.Controls.Add(rail);
+            LabelAt(form, "Параметри встановлення", 187, 23, 492, 25, 10.5f, FontStyle.Bold, Purple);
+            LabelAt(form, "Де відкривати My Watch?", 185, 53, 494, 42, 20, FontStyle.Bold, Ink);
+            LabelAt(form, "Обери потрібні ярлики. Можна продовжити без нових ярликів.", 188, 100, 486, 31, 11, FontStyle.Regular, Muted);
+            CheckBox desktop = ShortcutOption(form, "DesktopShortcut", "Ярлик на робочому столі", "Відкривай редактор одним подвійним кліком.", 139);
+            CheckBox start = ShortcutOption(form, "StartMenuShortcut", "Ярлик у меню «Пуск»", "My Watch з’явиться в списку всіх програм Windows.", 216);
+            CheckBox pin = ShortcutOption(form, "PinHelp", "Показати, як закріпити в меню «Пуск»", "Закріплення плитки або на панелі завдань — через Windows.", 293);
+            pin.CheckedChanged += delegate { if (pin.Checked) start.Checked = true; };
+            start.CheckedChanged += delegate { if (!start.Checked) pin.Checked = false; };
+            LabelAt(form, "Папка встановлення", 188, 375, 486, 24, 10.5f, FontStyle.Bold, Ink);
+            Label pathLabel = LabelAt(form, path, 188, 400, 486, 37, 10, FontStyle.Regular, Muted);
+            pathLabel.AutoEllipsis = true;
+            using (ToolTip tip = new ToolTip())
+            {
+                tip.SetToolTip(pathLabel, path);
+                LabelAt(form, staged ? (remove ? "Якщо стара папка залишиться зайнятою, буде використано сусідню папку з номером версії." : "Стару версію збережено за твоїм вибором: нова буде в сусідній папці.") : "Буде використано саме цю папку. Існуючі особисті файли не видаляються.", 188, 440, 486, 40, 9.5f, FontStyle.Regular, Muted);
+                Button cancel = Choice(form, "CancelChoice", "Скасувати", 188, 150, Color.White, Muted, false);
+                Button go = Choice(form, "InstallChoice", "Встановити", 469, 208, Purple, Color.White, true);
+                cancel.Top = go.Top = 487;
+                cancel.Click += delegate { form.Close(); };
+                go.Click += delegate { answer = 20 + (desktop.Checked ? 1 : 0) + (start.Checked ? 2 : 0) + (pin.Checked ? 4 : 0); form.Close(); };
+                form.CancelButton = cancel;
+                form.Shown += delegate { desktop.Select(); };
+                form.ShowDialog();
+            }
+        }
+        return answer;
+    }
+
+    // 0: exact folder safe; 1: same/parent old folder requires staging; 2: unsafe or invalid.
+    static int PathPolicy(string[] args)
+    {
+        try {
+            string target = Path.GetFullPath(args[1]).TrimEnd('\\');
+            if (target.Length <= 2 || target.StartsWith(@"\\")) return 2;
+            bool same = false;
+            for (int i = 2; i < args.Length; i++) {
+                if (String.IsNullOrWhiteSpace(args[i])) continue;
+                string old = Path.GetFullPath(args[i]).TrimEnd('\\');
+                if (String.Equals(target, old, StringComparison.OrdinalIgnoreCase)) { same = true; continue; }
+                if (target.StartsWith(old + @"\", StringComparison.OrdinalIgnoreCase)) return 2;
+                if (old.StartsWith(target + @"\", StringComparison.OrdinalIgnoreCase)) same = true;
+            }
+            // Do not allow staging or relocation of protected system roots.
+            foreach (Environment.SpecialFolder f in new[] { Environment.SpecialFolder.Windows, Environment.SpecialFolder.System, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.ApplicationData, Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.CommonApplicationData }) {
+                string protectedPath = Environment.GetFolderPath(f).TrimEnd('\\');
+                if (protectedPath.Length > 2 && (String.Equals(target, protectedPath, StringComparison.OrdinalIgnoreCase) || protectedPath.StartsWith(target + @"\", StringComparison.OrdinalIgnoreCase))) return 2;
+            }
+            if (same) return 1;
+            if (Directory.Exists(target) && Directory.GetFileSystemEntries(target).Length > 0) return 2;
+            if (File.Exists(target)) return 2;
+            return 0;
+        } catch { return 2; }
+    }
+
+    static int VacateEmptyFolder(string path)
+    {
+        try {
+            string target = Path.GetFullPath(path).TrimEnd('\\');
+            if (target.Length <= 2 || target.StartsWith(@"\\")) return 2;
+            if (!Directory.Exists(target)) return File.Exists(target) ? 2 : 0;
+            for (DirectoryInfo d = new DirectoryInfo(target); d != null; d = d.Parent)
+                if ((d.Attributes & FileAttributes.ReparsePoint) != 0) return 2;
+            if (Directory.GetFileSystemEntries(target).Length != 0) return 2;
+            Directory.Delete(target, false);
+            return 0;
+        } catch { return 2; }
+    }
+
+    // Only remove a broken shortcut pointing at a verified previous My Watch
+    // installation; never remove somebody else's similarly named shortcut.
+    static int RemoveStaleLink(string[] args)
+    {
+        object shell = null, shortcut = null;
+        try {
+            string link = args[1];
+            if (!File.Exists(link) || !String.Equals(Path.GetExtension(link), ".lnk", StringComparison.OrdinalIgnoreCase)) return 0;
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            shortcut = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { link });
+            string target = (string)shortcut.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null);
+            if (String.IsNullOrEmpty(target) || File.Exists(target)) return 0;
+            for (int i = 2; i < args.Length; i++) {
+                if (String.IsNullOrWhiteSpace(args[i])) continue;
+                if (String.Equals(Path.GetFullPath(target), Path.Combine(Path.GetFullPath(args[i]), "My Watch.exe"), StringComparison.OrdinalIgnoreCase)) {
+                    File.Delete(link); return 0;
+                }
+            }
+            return 0;
+        } catch { return 1; }
+        finally {
+            if (shortcut != null && System.Runtime.InteropServices.Marshal.IsComObject(shortcut)) System.Runtime.InteropServices.Marshal.ReleaseComObject(shortcut);
+            if (shell != null && System.Runtime.InteropServices.Marshal.IsComObject(shell)) System.Runtime.InteropServices.Marshal.ReleaseComObject(shell);
+        }
+    }
+
+    static void PinHelp()
+    {
+        MessageBox.Show("У меню «Пуск» знайди My Watch у списку всіх програм. Натисни правою кнопкою миші й обери «Закріпити на початковому екрані». Для панелі завдань обери «Додатково» → «Закріпити на панелі завдань», якщо цей пункт доступний.", "Nova Watch — закріплення в Windows", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
     static int AskRemains(string count)
     {
         int answer = 11;
@@ -278,8 +410,13 @@ internal static class SetupUI
         try
         {
             if (args.Length == 2 && args[0] == "--art") { Art(args[1]); return 0; }
+            if (args.Length == 2 && args[0] == "--vacate-folder") return VacateEmptyFolder(args[1]);
+            if (args.Length >= 3 && args[0] == "--path-policy") return PathPolicy(args);
+            if (args.Length >= 3 && args[0] == "--remove-stale-link") return RemoveStaleLink(args);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length == 4 && args[0] == "--shortcuts") return AskShortcuts(args[1], args[2] == "yes", args[3] == "yes");
+            if (args.Length == 1 && args[0] == "--pin-help") { PinHelp(); return 0; }
             if (args.Length == 2 && args[0] == "--remains") return AskRemains(args[1]);
             if (args.Length == 4 && args[0] == "--progress") { ProgressWindow(args[1], Int32.Parse(args[2]), args[3]); return 0; }
             if (args.Length != 4 || (args[0] != "remove" && args[0] != "migrate")) return 12;
