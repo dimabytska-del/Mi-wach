@@ -89,6 +89,7 @@ button.primary{
 }
 button:disabled{opacity:.45;cursor:not-allowed}
 .stack{display:grid;gap:7px}
+[hidden]{display:none!important}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 label{
   display:block;
@@ -278,7 +279,7 @@ placeholder="Наприклад, Xiaomi Mi Band 7">
   </div>
 
   <label class="filebtn">Завантажити фон
-    <input id="bgFile" type="file" accept="image/*">
+    <input id="bgFile" type="file" accept="image/png,image/jpeg,image/webp">
   </label>
 </div>
 
@@ -323,6 +324,16 @@ placeholder="Наприклад, Xiaomi Mi Band 7">
 </section>
 
 <aside>
+<h3>Оновлення та дані</h3>
+<div id="desktopTools" class="stack" hidden>
+  <button id="checkUpdate" class="primary">Перевірити оновлення</button>
+  <label><input id="backgroundUpdates" type="checkbox"> Пошук оновлень після закриття вікна</label>
+  <button id="exportBackup">Експортувати резервну копію</button>
+  <button id="importBackup">Відновити резервну копію</button>
+  <div class="status" id="dataStatus">Завантажую дані…</div>
+</div>
+<div class="hint" id="desktopHint">Оновлення та резервні копії доступні у встановленій програмі Windows.</div>
+<hr>
 <h3>Bluetooth</h3>
 <div class="stack">
   <button class="primary" id="ble">Знайти браслет</button>
@@ -381,6 +392,11 @@ let bg = '#101923';
 let bgImg = null;
 let drag = null;
 let currentModel = 'Власний розмір';
+let persistReady = false;
+let saveTimer = null;
+let lastSaved = '';
+let saveQueue = Promise.resolve();
+const imageCache = new Map();
 
 const $ = id => document.getElementById(id);
 const say = t => $('msg').textContent = t;
@@ -404,7 +420,17 @@ const models = [
   {brand:'Amazfit',name:'GTS 4 Mini',w:306,h:354}
 ];
 
+function updatePreview(){
+  const scale = Math.min(240 / cv.width, 340 / cv.height);
+  const narrow = cv.height / cv.width > 1.7;
+  const device = document.querySelector('.device');
+  device.style.width = (cv.width * scale + 32) + 'px';
+  device.style.height = (cv.height * scale + 32) + 'px';
+  device.style.borderRadius = narrow ? '60px' : '35px';
+  $('screen').style.borderRadius = narrow ? '36px' : '22px';
+}
 function updateSliders(){
+  updatePreview();
   $('px').max = cv.width;
   $('py').max = cv.height;
   $('psize').max = Math.max(8,Math.min(cv.width,cv.height));
@@ -574,29 +600,18 @@ function outline(e){
   ctx.restore();
 }
 
-function draw(){
+function draw(withOutline=true){
   ctx.clearRect(0,0,cv.width,cv.height);
   ctx.fillStyle=bg;
   ctx.fillRect(0,0,cv.width,cv.height);
 
-  if(bgImg)ctx.drawImage(bgImg,0,0,cv.width,cv.height);
+  if(bgImg?.complete && bgImg.naturalWidth)ctx.drawImage(bgImg,0,0,cv.width,cv.height);
 
   els.forEach((e,i)=>{
     if(e.type==='image'&&e.src){
-      const im=new Image();
-
-      im.onload=()=>{
-        ctx.drawImage(
-          im,
-          e.x-e.size/2,
-          e.y-e.size/2,
-          e.size,
-          e.size
-        );
-        if(i===sel)outline(e);
-      };
-
-      im.src=e.src;
+      const im = loadImage(e.src);
+      if (im.complete && im.naturalWidth) ctx.drawImage(im,e.x-e.size/2,e.y-e.size/2,e.size,e.size);
+      if(withOutline && i===sel)outline(e);
     }else{
       const t=e.type==='clock'
         ?new Date().toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit'})
@@ -612,9 +627,19 @@ function draw(){
       ctx.fillText(t,e.x,e.y);
       ctx.restore();
 
-      if(i===sel)outline(e);
+      if(withOutline && i===sel)outline(e);
     }
   });
+  scheduleSave();
+}
+function loadImage(src) {
+  if (!imageCache.has(src)) {
+    const im = new Image();
+    im.onload = () => draw();
+    im.src = src;
+    imageCache.set(src, im);
+  }
+  return imageCache.get(src);
 }
 
 function set(k,v){
@@ -627,6 +652,7 @@ function set(k,v){
 $('imgFile').onchange=e=>{
   const f=e.target.files[0];
   if(!f)return;
+  if(!/^image\/(png|jpeg|webp)$/.test(f.type) || f.size > 10*1024*1024){ say('Вибери PNG, JPG або WebP до 10 МБ.'); e.target.value=''; return; }
 
   const r=new FileReader();
   r.onload=()=>add('image',r.result);
@@ -637,6 +663,7 @@ $('imgFile').onchange=e=>{
 $('bgFile').onchange=e=>{
   const f=e.target.files[0];
   if(!f)return;
+  if(!/^image\/(png|jpeg|webp)$/.test(f.type) || f.size > 10*1024*1024){ say('Вибери PNG, JPG або WebP до 10 МБ.'); e.target.value=''; return; }
 
   const r=new FileReader();
   r.onload=()=>{
@@ -727,13 +754,18 @@ cv.onpointermove=e=>{
 
 cv.onpointerup=cv.onpointercancel=()=>drag=null;
 
-$('png').onclick=()=>{
-  draw();
+$('png').onclick=async()=>{
+  const images = els.filter(e=>e.type==='image'&&e.src).map(e=>loadImage(e.src));
+  if(bgImg) images.push(bgImg);
+  try { await Promise.all(images.map(im=>im.decode())); }
+  catch { say('Не вдалося завантажити всі зображення.'); return; }
+  draw(false);
 
   const a=document.createElement('a');
   a.download='nova-watch-face.png';
   a.href=cv.toDataURL('image/png');
   a.click();
+  draw();
 
   say('PNG експортовано.');
 };
@@ -769,33 +801,7 @@ $('open').onchange=e=>{
     try{
       const d=JSON.parse(r.result);
 
-      bg=d.bg||'#101923';
-      els=d.els||[];
-      bgImg=null;
-
-      if(d.width&&d.height){
-        cv.width=d.width;
-        cv.height=d.height;
-      }
-
-      currentModel=d.model||'Власний розмір';
-
-      if(d.bgImg){
-        bgImg=new Image();
-        bgImg.onload=draw;
-        bgImg.src=d.bgImg;
-      }
-
-      $('bgColor').value=bg;
-      $('modelSearch').value=currentModel;
-
-      choose(els.length?0:-1);
-      $('modelInfo').textContent=
-        currentModel+' — '+cv.width+' × '+cv.height+' px';
-
-      $('customWidth').value=cv.width;
-      $('customHeight').value=cv.height;
-
+      applyProject(d);
       say('Проєкт відкрито.');
     }catch{
       say('Не вдалося прочитати проєкт.');
@@ -847,12 +853,106 @@ $('bleDisconnect').onclick=()=>{
   $('bleStatus').textContent='Від’єднано.';
 };
 
+function snapshot() {
+  return {version:3,bg,bgImg:bgImg?.src||null,els,width:cv.width,height:cv.height,model:currentModel};
+}
+function applyProject(p) {
+  if (!p || typeof p !== 'object') throw new Error('Неправильний проєкт.');
+  const w = p.width ?? 176, h = p.height ?? 220;
+  const okSize = n => Number.isInteger(n) && n>=64 && n<=1000;
+  const okImage = v=>typeof v==='string' && /^data:image\/(png|jpeg|webp);base64,/i.test(v);
+  if (!okSize(w)||!okSize(h)||!Array.isArray(p.els)||p.els.length>1000||
+      !/^#[0-9a-f]{6}$/i.test(p.bg||'#101923') ||
+      (p.bgImg!=null&&!okImage(p.bgImg)) ||
+      p.els.some(e=>!e||!['image','clock','date','battery','text'].includes(e.type)||
+        typeof e.name!=='string'||!Number.isFinite(e.x)||!Number.isFinite(e.y)||
+        !Number.isFinite(e.size)||e.size<=0||!/^#[0-9a-f]{6}$/i.test(e.color)||
+        (e.type==='image'&&!okImage(e.src)))) throw new Error('Неправильні поля проєкту.');
+  bg=p.bg||'#101923';
+  els=p.els.map(e=>({type:e.type,name:e.name,x:e.x,y:e.y,size:e.size,color:e.color,bold:!!e.bold,text:String(e.text??''),src:e.type==='image'?e.src:null}));
+  bgImg=p.bgImg ? loadImage(p.bgImg) : null;
+  cv.width=w; cv.height=h;
+  currentModel=typeof p.model==='string'?p.model:'Власний розмір';
+  $('bgColor').value=bg;
+  $('modelSearch').value=currentModel==='Власний розмір'?'':currentModel;
+  $('modelInfo').textContent=currentModel+' — '+w+' × '+h+' px';
+  $('customWidth').value=w;
+  $('customHeight').value=h;
+  updateSliders();
+  choose(els.length?0:-1);
+}
+function scheduleSave() {
+  if (!persistReady) return;
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(()=>{ void window.flushMyWatch(); },500);
+}
+window.flushMyWatch = async () => {
+  clearTimeout(saveTimer);
+  if (!window.myWatch) return true;
+  if (!persistReady) return false;
+  const value=JSON.stringify(snapshot());
+  const task=saveQueue.then(async ()=>{
+    if (value===lastSaved) return true;
+    try {
+      if (!await window.myWatch.saveData(JSON.parse(value))) throw new Error('Save failed');
+      lastSaved=value;
+      $('dataStatus').textContent='Стан редактора збережено.';
+      return true;
+    } catch {
+      $('dataStatus').textContent='Не вдалося зберегти. Експортуй проєкт вручну.';
+      return false;
+    }
+  });
+  saveQueue=task.catch(()=>false);
+  return task;
+};
+async function initDesktop() {
+  if (!window.myWatch) return;
+  $('desktopTools').hidden=false;
+  $('desktopHint').hidden=true;
+  $('checkUpdate').onclick=async()=>{ $('checkUpdate').disabled=true; try { await window.myWatch.checkUpdates(); } finally { $('checkUpdate').disabled=false; } };
+  $('backgroundUpdates').onchange=async e=>{
+    e.target.disabled=true;
+    try { e.target.checked=await window.myWatch.setBackground(e.target.checked); }
+    finally { e.target.disabled=false; }
+  };
+  window.myWatch.onBackgroundChanged(value=>{ $('backgroundUpdates').checked=value; });
+  $('exportBackup').onclick=async()=>{
+    if (await window.flushMyWatch() && await window.myWatch.exportBackup()) say('Резервну копію збережено.');
+  };
+  $('importBackup').onclick=async()=>{
+    if (!await window.flushMyWatch()) return;
+    persistReady=false;
+    try {
+      const data=await window.myWatch.importBackup();
+      if(data) {
+        if(data.appMemory?.editor) applyProject(data.appMemory.editor);
+        else { applyProject({bg:'#101923',els:[],width:176,height:220}); add('clock'); add('date'); add('battery'); }
+        $('backgroundUpdates').checked=false;
+        lastSaved='';
+        say('Резервну копію відновлено.');
+      }
+    } catch { say('Не вдалося відновити проєкт.'); }
+    finally { persistReady=true; scheduleSave(); }
+  };
+  try {
+    const data=await window.myWatch.loadData();
+    if (!data) throw new Error('Load failed');
+    if(data.appMemory?.editor) applyProject(data.appMemory.editor);
+    $('backgroundUpdates').checked=data.settings?.backgroundUpdates===true;
+    persistReady=true;
+    $('dataStatus').textContent='Автозбереження увімкнено.';
+    scheduleSave();
+  } catch {
+    $('dataStatus').textContent='Дані не прочитано. Автозбереження вимкнено, щоб не перезаписати старі файли.';
+  }
+}
 showModels();
 updateSliders();
-
 add('clock');
 add('date');
 add('battery');
+void initDesktop();
 </script>
 </body>
 </html>
