@@ -44,7 +44,7 @@ jobs:
           $oldRegistry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
             Where-Object { $_.GetValue('DisplayName') -like 'My Watch*' } | Select-Object -First 1
           if (!$oldRegistry) { throw 'My Watch registration not found' }
-          $oldRegistry.SetValue('DisplayVersion', '1.2.1')
+          Set-ItemProperty -LiteralPath $oldRegistry.PSPath -Name DisplayVersion -Value '1.2.1'
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
           Set-Content -Path $uninstaller -Value 'Broken old uninstaller fixture' -Encoding ascii
           $dataDir = Join-Path $env:APPDATA 'My Watch'
