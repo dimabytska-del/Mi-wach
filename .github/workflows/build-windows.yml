@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main, test]
+concurrency:
+  group: my-watch-build-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -16,6 +19,31 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run dist
+      - name: Smoke test installer on a custom drive path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
+          if (!$installer) { throw 'Installer not found' }
+          $target = Join-Path $env:RUNNER_TEMP 'MyWatchSmoke'
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$target" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Install failed: $($result.ExitCode)" }
+          $exe = Join-Path $target 'My Watch.exe'
+          if (!(Test-Path $exe)) { $target = Join-Path $target 'My Watch'; $exe = Join-Path $target 'My Watch.exe' }
+          foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe')) {
+            if (!(Test-Path (Join-Path $target $file))) { throw "Missing installed file: $file" }
+          }
+          if (Test-Path (Join-Path $target 'uninstallerIcon.ico')) { throw 'Unexpected standalone uninstaller icon' }
+          $before = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $again = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$target" -Wait -PassThru
+          if ($again.ExitCode -eq 0) { throw 'Silent upgrade unexpectedly accepted' }
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $before) { throw 'Silent upgrade changed existing files' }
+          $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed: $($uninstall.ExitCode)" }
+          for ($i=0; $i -lt 20 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw 'Uninstall did not remove the program' }
+          Write-Host 'Clean install, Update.exe, refusal of silent upgrade, and uninstall verified.'
       - uses: actions/upload-artifact@v4
         with:
           name: My-Watch-Installer-${{ github.ref_name }}
