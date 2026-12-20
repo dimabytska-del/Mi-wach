@@ -58,6 +58,7 @@ if (!$source.Contains('MY_WATCH_FIXED_UNINSTALLER_V1')) {
     $newRetry = $newRetry.Replace("`r`n", "`n")
     if (!$source.Contains($oldRetry)) { throw 'Unexpected legacy retry logic.' }
     $source = $source.Replace($oldRetry, $newRetry)
+    $source = $source.Replace("  OneMoreAttempt:`n", "")
     $oldFallback = '    ifErrors TryInPlace CheckResult'
     $newFallback = @'
     ${if} $R7 == "1"
