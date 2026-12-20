@@ -1,23 +1,18 @@
-
 {
   "name": "mi-wach",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "My Watch — універсальний редактор циферблатів для Bluetooth-годинників",
   "main": "main.js",
   "author": "Діма",
   "productName": "My Watch",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis --publish never",
-    "release": "electron-builder --win nsis --publish always"
-  },
-  "dependencies": {
-    "electron-updater": "^6.6.2"
+    "test": "node --test tests/*.test.js",
+    "dist": "powershell -NoProfile -File scripts/build-updater.ps1 && electron-builder --win nsis --publish never"
   },
   "devDependencies": {
     "electron": "^33.0.0",
-    "electron-builder": "^25.1.8",
-    "install": "^0.13.0"
+    "electron-builder": "^25.1.8"
   },
   "build": {
     "appId": "ua.dima.miwach",
@@ -26,8 +21,10 @@
     "files": [
       "main.js",
       "preload.js",
+      "release.js",
       "src/**/*",
-      "build/**/*",
+      "build/icon.ico",
+      "build/icon.png",
       "package.json"
     ],
     "directories": {
@@ -46,10 +43,7 @@
       "target": [
         "nsis"
       ],
-      "publisherName": [
-        "Діма"
-      ],
-      "artifactName": "My Watch Installer.${ext}"
+      "artifactName": "My Watch Installer ${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -58,7 +52,18 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "My Watch",
-      "runAfterFinish": true
-    }
+      "runAfterFinish": true,
+      "include": "build/installer.nsh",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
+    },
+    "extraFiles": [
+      {
+        "from": "build/generated/Update.exe",
+        "to": "Update.exe"
+      }
+    ]
   }
 }

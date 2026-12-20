@@ -4,17 +4,39 @@ const {
   BrowserWindow,
   Menu,
   dialog,
-  ipcMain
+  ipcMain,
+  Tray,
+  shell
 } = require('electron');
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('node:crypto');
+const { fetchLatest, findUpdate } = require('./release');
+const ICON = path.join(__dirname, 'build', 'icon.ico');
+app.setAppUserModelId('ua.dima.miwach');
 
 Menu.setApplicationMenu(null);
 
 let server = null;
 let serverPort = 0;
+let windowRef = null;
+let tray = null;
+let background = false;
+let quitting = false;
+let closeAllowed = false;
+let closePending = false;
+let updateTimer = null;
+let checking = false;
+let notifiedVersion = '';
+let writes = Promise.resolve();
+const origin = () => `http://127.0.0.1:${serverPort}`;
+function serial(work) {
+  const next = writes.then(work);
+  writes = next.catch(() => {});
+  return next;
+}
 
 const DATA_FILE = () =>
   path.join(app.getPath('userData'), 'my-watch-data.json');
@@ -25,7 +47,8 @@ const MAX_DATA_SIZE = 50 * 1024 * 1024;
 function isTrustedSender(event) {
   try {
     const url = new URL(event.senderFrame.url);
-    return url.hostname === '127.0.0.1';
+    return !!windowRef && event.sender === windowRef.webContents &&
+      event.senderFrame === event.sender.mainFrame && url.origin === origin();
   } catch {
     return false;
   }
@@ -36,19 +59,44 @@ function checkData(data) {
     throw new Error('Неправильний формат даних.');
   }
 
+  if (data.version !== 1 || !Array.isArray(data.models) ||
+      !data.appMemory || typeof data.appMemory !== 'object' || Array.isArray(data.appMemory) ||
+      !data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings) ||
+      !Array.isArray(data.userFiles) || !['uk','en'].includes(data.language)) {
+    throw new Error('Непідтримувана структура даних My Watch.');
+  }
+  if (data.appMemory.editor) checkEditor(data.appMemory.editor);
   const text = JSON.stringify(data);
 
-  if (Buffer.byteLength(text, 'utf8') > MAX_DATA_SIZE) {
+  if (Buffer.byteLength(text, 'utf8') > MAX_DATA_SIZE + 4096) {
     throw new Error('Дані завеликі для збереження.');
   }
 
   return data;
 }
 
+function checkEditor(p) {
+  const validSize = n => Number.isInteger(n) && n >= 64 && n <= 1000;
+  const validImage = v => typeof v === 'string' && /^data:image\/(png|jpeg|webp);base64,/i.test(v);
+  if (!p || p.version !== 3 || !validSize(p.width) || !validSize(p.height) ||
+      !/^#[0-9a-f]{6}$/i.test(p.bg) || typeof p.model !== 'string' ||
+      (p.bgImg != null && !validImage(p.bgImg)) || !Array.isArray(p.els) || p.els.length > 1000 ||
+      p.els.some(e => !e || !['image','clock','date','battery','text'].includes(e.type) ||
+        typeof e.name !== 'string' || typeof e.text !== 'string' || typeof e.bold !== 'boolean' ||
+        !Number.isFinite(e.x) || !Number.isFinite(e.y) || !Number.isFinite(e.size) || e.size <= 0 ||
+        !/^#[0-9a-f]{6}$/i.test(e.color) || (e.type === 'image' && !validImage(e.src)))) {
+    throw new Error('Пошкоджені дані редактора.');
+  }
+  return p;
+}
+async function readLimited(file) {
+  if ((await fs.promises.stat(file)).size > MAX_DATA_SIZE + 4096) throw new Error('Файл завеликий.');
+  return fs.promises.readFile(file, 'utf8');
+}
 async function readData() {
   try {
-    const text = await fs.promises.readFile(DATA_FILE(), 'utf8');
-    return JSON.parse(text);
+    const text = await readLimited(DATA_FILE());
+    return checkData(JSON.parse(text));
   } catch (error) {
     if (error.code === 'ENOENT') {
       return {
@@ -69,29 +117,139 @@ async function writeData(data) {
   checkData(data);
 
   const file = DATA_FILE();
-  const temporaryFile = file + '.tmp';
+  const temporaryFile = file + '.' + crypto.randomUUID() + '.tmp';
 
   await fs.promises.mkdir(path.dirname(file), {
     recursive: true
   });
 
-  await fs.promises.writeFile(
-    temporaryFile,
-    JSON.stringify(data, null, 2),
-    'utf8'
-  );
-
-  await fs.promises.rename(temporaryFile, file);
+  try {
+    await fs.promises.writeFile(temporaryFile, JSON.stringify(data), {encoding:'utf8', flag:'wx'});
+    await fs.promises.rename(temporaryFile, file);
+  } finally {
+    await fs.promises.rm(temporaryFile, {force:true}).catch(() => {});
+  }
 
   return true;
 }
+
+function makeBackup(data) {
+  return JSON.stringify({app:'My Watch', backupVersion:BACKUP_VERSION, createdAt:new Date().toISOString(), data});
+}
+async function safetyBackup(data) {
+  const folder = path.join(app.getPath('appData'), 'My Watch Backups');
+  await fs.promises.mkdir(folder, {recursive:true});
+  const file = path.join(folder, 'My-Watch-' + Date.now() + '-' + crypto.randomUUID() + '.json');
+  const content = makeBackup(checkData(data));
+  await fs.promises.writeFile(file, content, {encoding:'utf8', flag:'wx'});
+  if (await readLimited(file) !== content) throw new Error('Не вдалося перевірити резервну копію.');
+  return file;
+}
+function showWindow() {
+  if (!windowRef) createWindow();
+  else {
+    if (windowRef.isMinimized()) windowRef.restore();
+    windowRef.show();
+    windowRef.focus();
+  }
+}
+function message(options) {
+  return windowRef && windowRef.isVisible() ? dialog.showMessageBox(windowRef, options) : dialog.showMessageBox(options);
+}
+function refreshTray() {
+  if (!background) {
+    if (tray) { tray.destroy(); tray = null; }
+    return;
+  }
+  if (!tray) {
+    tray = new Tray(ICON);
+    tray.setToolTip('My Watch — перевірка оновлень');
+    tray.on('double-click', showWindow);
+  }
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {label:'Відкрити My Watch', click: showWindow},
+    {label:'Перевірити оновлення', click: () => checkUpdates(true)},
+    {label:'Зупинити фонову перевірку', click: async () => {
+      try { await setBackground(false); showWindow(); }
+      catch (err) { dialog.showErrorBox('My Watch', err.message); }
+    }},
+    {label:'Вийти повністю', click: () => app.quit()}
+  ]));
+}
+async function setBackground(enabled) {
+  await serial(async () => {
+    const data = await readData();
+    data.settings.backgroundUpdates = enabled;
+    await writeData(data);
+  });
+  background = enabled;
+  refreshTray();
+  if (windowRef) windowRef.webContents.send('mywatch:background-changed', enabled);
+}
+async function flushEditor() {
+  if (!windowRef || windowRef.webContents.isLoading()) return false;
+  try { return await windowRef.webContents.executeJavaScript('window.flushMyWatch ? window.flushMyWatch() : false') === true; }
+  catch { return false; }
+}
+async function checkUpdates(manual = false) {
+  if (checking) {
+    if (manual) await message({type:'info',message:'Перевірка оновлень уже триває.'});
+    return;
+  }
+  checking = true;
+  let interactive = manual;
+  try {
+    const release = await fetchLatest();
+    const update = findUpdate(release, app.getVersion());
+    if (!update) {
+      if (manual) await message({type:'info',title:'My Watch Update',message:release ? 'Новішої стабільної версії з інсталятором немає.' : 'Опублікованого релізу GitHub не знайдено.'});
+      return;
+    }
+    if (!manual && notifiedVersion === update.version) return;
+    notifiedVersion = update.version;
+    const answer = await message({
+      type:'question',title:'My Watch Update',message:'Доступна версія ' + update.version,
+      detail:'Зараз: ' + app.getVersion() + '. Перед завантаженням збережемо і перевіримо резервну копію даних редактора. Інсталятор відкриєш вручну з офіційної сторінки GitHub. Не вимикай захист Windows.',
+      buttons:['Пізніше','Зберегти копію та відкрити реліз'],defaultId:0,cancelId:0,noLink:true
+    });
+    if (answer.response !== 1) return;
+    interactive = true;
+    if (!await flushEditor()) throw new Error('Не вдалося зберегти стан редактора. Оновлення скасовано.');
+    const backup = await serial(async () => safetyBackup(await readData()));
+    const next = await message({type:'info',title:'Резервна копія створена',message:'Копія перевірена.',detail:backup + '\nЗакрий My Watch (також у системному треї) перед запуском інсталятора. Особисті файли поза програмою не переміщуються.',buttons:['Скасувати','Відкрити GitHub'],cancelId:0,defaultId:0,noLink:true});
+    if (next.response === 1) {
+      await shell.openExternal(update.url);
+      app.quit();
+    }
+  } catch (error) {
+    if (interactive) await message({type:'warning',title:'My Watch Update',message:'Не вдалося перевірити або підготувати оновлення.',detail:error.message});
+    else console.warn('Update check:', error.message);
+  } finally { checking = false; }
+}
+ipcMain.handle('mywatch:update-check', async event => {
+  if (isTrustedSender(event)) await checkUpdates(true);
+});
+ipcMain.handle('mywatch:background', async (event, enabled) => {
+  if (!isTrustedSender(event) || typeof enabled !== 'boolean') return false;
+  if (enabled && !background) {
+    const answer = await message({
+      type:'question',title:'Фонові оновлення',message:'Перевіряти оновлення після закриття вікна?',
+      detail:'My Watch залишиться в системному треї і перевірятиме GitHub раз на 30 хвилин. Це використовує пам’ять, інтернет і трохи заряду. Повністю вийти або зупинити перевірку можна через трей. Автозапуск Windows не вмикається.',
+      buttons:['Ні','Дозволити'],defaultId:0,cancelId:0,noLink:true
+    });
+    if (answer.response !== 1) return background;
+  }
+  try { await setBackground(enabled); }
+  catch (err) { dialog.showErrorBox('My Watch', err.message); }
+  return background;
+});
 
 // Зберігання даних програми
 ipcMain.handle('mywatch:load-data', async (event) => {
   if (!isTrustedSender(event)) return null;
 
   try {
-    return await readData();
+    return await serial(readData);
   } catch (error) {
     dialog.showErrorBox(
       'My Watch',
@@ -105,7 +263,12 @@ ipcMain.handle('mywatch:save-data', async (event, data) => {
   if (!isTrustedSender(event)) return false;
 
   try {
-    await writeData(data);
+    checkEditor(data);
+    await serial(async () => {
+      const current = await readData();
+      current.appMemory.editor = data;
+      await writeData(current);
+    });
     return true;
   } catch (error) {
     dialog.showErrorBox(
@@ -123,14 +286,8 @@ ipcMain.handle('mywatch:export-backup', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
 
   try {
-    const data = await readData();
-
-    const backup = {
-      app: 'My Watch',
-      backupVersion: BACKUP_VERSION,
-      createdAt: new Date().toISOString(),
-      data
-    };
+    const data = await serial(readData);
+    const backup = makeBackup(data);
 
     const result = await dialog.showSaveDialog(win, {
       title: 'Зберегти резервну копію My Watch',
@@ -144,7 +301,7 @@ ipcMain.handle('mywatch:export-backup', async (event) => {
 
     await fs.promises.writeFile(
       result.filePath,
-      JSON.stringify(backup, null, 2),
+      backup,
       'utf8'
     );
 
@@ -175,32 +332,22 @@ ipcMain.handle('mywatch:import-backup', async (event) => {
   if (result.canceled || !result.filePaths.length) return false;
 
   try {
-    const text = await fs.promises.readFile(
-      result.filePaths[0],
-      'utf8'
-    );
+    const text = await readLimited(result.filePaths[0]);
 
-    if (Buffer.byteLength(text, 'utf8') > MAX_DATA_SIZE) {
+    if (Buffer.byteLength(text, 'utf8') > MAX_DATA_SIZE + 4096) {
       throw new Error('Файл завеликий.');
     }
 
-    const backup = JSON.parse(text);
-
-    if (
-      backup.app !== 'My Watch' ||
-      backup.backupVersion !== BACKUP_VERSION ||
-      !backup.data
-    ) {
-      throw new Error('Це не резервна копія My Watch.');
-    }
-
+    const parsed = JSON.parse(text);
+    const backup = parsed?.app === 'My Watch' && parsed.backupVersion === BACKUP_VERSION
+      ? parsed : {data:parsed};
     checkData(backup.data);
 
     const confirmation = await dialog.showMessageBox(win, {
       type: 'question',
       title: 'Відновлення даних',
       message: 'Замінити поточні дані даними з резервної копії?',
-      detail: 'Перед продовженням переконайся, що маєш копію поточних даних.',
+      detail: 'Поточні дані буде збережено в окрему резервну копію перед відновленням. Фонову перевірку вимкнено до нової згоди.',
       buttons: ['Скасувати', 'Відновити'],
       defaultId: 0,
       cancelId: 0,
@@ -209,9 +356,14 @@ ipcMain.handle('mywatch:import-backup', async (event) => {
 
     if (confirmation.response !== 1) return false;
 
-    await writeData(backup.data);
-
-    return true;
+    await serial(async () => {
+      await safetyBackup(await readData());
+      backup.data.settings.backgroundUpdates = false;
+      await writeData(backup.data);
+    });
+    background = false;
+    refreshTray();
+    return backup.data;
   } catch (error) {
     dialog.showErrorBox(
       'My Watch',
@@ -235,6 +387,8 @@ function startLocalServer() {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Permissions-Policy', 'bluetooth=(self)');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      res.setHeader('X-Content-Type-Options', 'nosniff');
 
       fs.createReadStream(htmlPath)
         .on('error', () => {
@@ -260,23 +414,27 @@ function createWindow() {
     minWidth: 900,
     minHeight: 650,
     title: 'Nova Watch — My Watch',
-    icon: path.join(__dirname, 'build', 'icon.ico'),
+    icon: ICON,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true
     }
   });
 
+  windowRef = win;
+  win.webContents.setWindowOpenHandler(() => ({action:'deny'}));
+  win.webContents.on('will-navigate', (event, url) => { if (url !== origin() + '/') event.preventDefault(); });
   const ses = win.webContents.session;
 
   ses.setPermissionCheckHandler((webContents, permission) => {
-    return permission === 'bluetooth';
+    return webContents === win.webContents && permission === 'bluetooth';
   });
 
   ses.setPermissionRequestHandler(
     (webContents, permission, callback) => {
-      callback(permission === 'bluetooth');
+      callback(webContents === win.webContents && permission === 'bluetooth');
     }
   );
 
@@ -347,34 +505,64 @@ function createWindow() {
     }
   );
 
-  win.loadURL(`http://127.0.0.1:${serverPort}/`);
+  win.on('close', event => {
+    if (closeAllowed) return;
+    event.preventDefault();
+    if (closePending) return;
+    closePending = true;
+    (async () => {
+      const saved = await flushEditor();
+      if (!saved) {
+        const answer = await message({type:'warning',message:'Стан редактора не збережено. Все одно закрити?',buttons:['Ні','Закрити'],cancelId:0,defaultId:0});
+        if (answer.response !== 1) { quitting = false; return; }
+      }
+      if (background && !quitting) { win.hide(); return; }
+      closeAllowed = true;
+      win.close();
+      if (quitting) app.quit();
+    })().catch(err => dialog.showErrorBox('My Watch',err.message)).finally(() => { closePending = false; });
+  });
+  win.on('closed', () => { windowRef = null; closeAllowed = false; if (scanTimer) clearTimeout(scanTimer); });
+  win.loadURL(origin() + '/');
 }
 
-app.whenReady().then(async () => {
-  try {
-    await startLocalServer();
-    createWindow();
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow();
-      }
-    });
-  } catch (error) {
-    dialog.showErrorBox(
-      'Nova Watch',
-      'Не вдалося запустити локальний сервер: ' + error.message
-    );
-    app.quit();
-  }
-});
-
-app.on('before-quit', () => {
-  if (server) server.close();
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    if (!app.isReady() || !serverPort) return;
+    showWindow();
+    if (argv.includes('--check-update')) void checkUpdates(true);
+  });
+  app.whenReady().then(async () => {
+    try {
+      await startLocalServer();
+      try { background = (await readData()).settings.backgroundUpdates === true; }
+      catch (error) { console.warn('Saved settings unavailable:', error.message); }
+      createWindow();
+      refreshTray();
+      windowRef.webContents.once('did-finish-load', () => {
+        setTimeout(() => checkUpdates(process.argv.includes('--check-update')), 1200);
+      });
+      updateTimer = setInterval(() => {
+        if (windowRef && (windowRef.isVisible() || background)) void checkUpdates();
+      }, 30 * 60 * 1000);
+      app.on('activate', showWindow);
+    } catch (error) {
+      dialog.showErrorBox('Nova Watch','Не вдалося запустити програму: ' + error.message);
+      app.quit();
+    }
+  });
+  app.on('before-quit', event => {
+    quitting = true;
+    if (windowRef && !closeAllowed) {
+      event.preventDefault();
+      windowRef.close();
+      return;
+    }
+    if (updateTimer) clearInterval(updateTimer);
+    if (tray) tray.destroy();
+    if (server) server.close();
+  });
+  app.on('window-all-closed', () => app.quit());
+}
