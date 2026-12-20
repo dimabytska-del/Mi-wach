@@ -60,7 +60,7 @@ jobs:
           $dataDir = Join-Path $env:APPDATA 'My Watch'
           New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
           $dataFile = Join-Path $dataDir 'my-watch-data.json'
-          Set-Content -Path $dataFile -Value '{"version":1,"language":"en","settings":{"backgroundUpdates":false}}' -Encoding utf8
+          Set-Content -Path $dataFile -Value '{"version":1,"language":"en","models":[],"appMemory":{},"userFiles":[],"settings":{"backgroundUpdates":false}}' -Encoding utf8
           $dataHash = (Get-FileHash $dataFile -Algorithm SHA256).Hash
           # A real process named My Watch.exe must block the upgrade; it must
           # not be terminated automatically. Simulate it using a copy of ping.
@@ -93,7 +93,7 @@ jobs:
             $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) { throw "Recovery upgrade failed: $($upgrade.ExitCode)" }
           } finally { $locked.Dispose() }
-          $firstDir = "$target - 1.2.5"
+          $firstDir = "$target - 1.2.6"
           $firstExe = Join-Path $firstDir 'My Watch.exe'
           $firstUninstaller = Join-Path $firstDir 'Uninstall My Watch.exe'
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe','uninstallerIcon.ico','ffmpeg.dll','locales\en-US.pak')) {
@@ -104,7 +104,7 @@ jobs:
           }
           if ((Get-FileHash $personal).Hash -ne $personalHash) { throw 'Cleanup damaged personal files' }
           $newRegistry = Get-Item $oldRegistry.PSPath
-          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.5') { throw 'Upgrade registration not updated' }
+          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.6') { throw 'Upgrade registration not updated' }
           if ((Get-FileHash $dataFile -Algorithm SHA256).Hash -ne $dataHash) { throw 'Saved data modified during upgrade' }
           $backupDir = Join-Path $env:APPDATA 'My Watch Backups'
           $backups = Get-ChildItem $backupDir -Filter 'my-watch-data.json' -Recurse
@@ -113,6 +113,17 @@ jobs:
           if ((Get-Content $marker -Raw) -ne 'reuse') { throw 'Migration choice not saved' }
           $record = Join-Path $env:APPDATA 'My Watch Setup\recovery-previous.txt'
           if ((Get-Content $record -Raw) -notmatch 'Cleanup failed: no') { throw 'Cleanup did not report success' }
+          $progressFile = Join-Path $env:APPDATA 'My Watch Setup\installation-progress.txt'
+          $progress = Get-Content $progressFile
+          $expected = @('backup|done','prepare|done','remove|active','remove|done','scan|done','remains|skip','install|active','install|done','restore|done','finish|done')
+          $position = -1
+          foreach ($event in $expected) {
+            $next = -1
+            for ($i=$position+1; $i -lt $progress.Length; $i++) { if ($progress[$i] -eq $event) { $next=$i; break } }
+            if ($next -lt 0) { throw "Missing or out-of-order progress event: $event. Events: $($progress -join ', ')" }
+            $position = $next
+          }
+          Write-Host 'Verified stage order: backup, staging, deletion, residual check, final install, data migration.'
           Write-Host 'Broken uninstaller bypassed; known old files removed while a locked personal project and app data survived.'
           # Partial old install: no uninstaller or ASAR; lock a known program
           # DLL. New installation succeeds, remaining DLL is reported.
@@ -141,6 +152,8 @@ jobs:
           if ((Get-Content $record -Raw) -notmatch 'Cleanup failed: yes') { throw 'Blocked cleanup not reported' }
           $logs = Get-ChildItem (Join-Path $env:APPDATA 'My Watch Setup') -Filter 'cleanup-*.txt'
           if (!($logs | Where-Object { (Get-Content $_.FullName -Raw) -match 'Remaining: .*ffmpeg.dll' })) { throw 'Locked DLL not listed in cleanup report' }
+          if ((Get-Content $progressFile -Raw) -notmatch 'remains\|ask' -or (Get-Content $progressFile -Raw) -notmatch 'remains\|warn') { throw 'Residual decision was not recorded' }
+          if (!($logs | Where-Object { (Get-Content $_.FullName -Raw) -match 'Residual cleanup declined' })) { throw 'Silent cleanup retried without explicit permission' }
           if ((Get-FileHash $dataFile).Hash -ne $dataHash) { throw 'Recovery changed saved data' }
           $registry = Get-Item $oldRegistry.PSPath
           if ($registry.GetValue('UninstallString') -notlike "*$recoveredUninstaller*") { throw 'Recovery registry still points at old uninstaller' }
@@ -149,6 +162,24 @@ jobs:
           $shortcut = $shell.CreateShortcut((Join-Path $desktop 'My Watch.lnk'))
           if ($shortcut.TargetPath -ne $recoveredExe) { throw "Recovery shortcut has wrong target: $($shortcut.TargetPath)" }
           Write-Host 'Missing old uninstaller, partial cleanup of locked DLL, and new shortcut verified.'
+          # Approved residual retry: use the same helper with a fresh partial old
+          # tree and a genuinely locked app DLL; never remove a personal file.
+          $retryOld = Join-Path $env:RUNNER_TEMP 'My Watch RetryFixture'
+          New-Item -ItemType Directory -Force -Path $retryOld | Out-Null
+          Set-Content (Join-Path $retryOld 'My Watch.exe') 'old'
+          Set-Content (Join-Path $retryOld 'ffmpeg.dll') 'locked'
+          Set-Content (Join-Path $retryOld 'project.json') 'personal'
+          $retryReport = Join-Path $env:RUNNER_TEMP 'cleanup-retry.txt'
+          $retryProgress = Join-Path $env:RUNNER_TEMP 'cleanup-progress.txt'
+          $locked = [IO.File]::Open((Join-Path $retryOld 'ffmpeg.dll'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+          try {
+            $retryArgs = ('"{0}" "{1}" "{2}" "{3}" retry "{4}"' -f $retryOld,$recoveredDir,$retryReport,$retryProgress,(Join-Path $PWD 'build\generated\SetupUI.exe'))
+            $retry = Start-Process (Join-Path $PWD 'build\generated\Cleanup.exe') -ArgumentList $retryArgs -Wait -PassThru
+            if ($retry.ExitCode -ne 1) { throw "Locked residue retry returned $($retry.ExitCode)" }
+          } finally { $locked.Dispose() }
+          if ((Get-Content $retryReport -Raw) -notmatch 'Residual cleanup explicitly approved' -or (Get-Content $retryProgress -Raw) -notmatch 'remains\|active') { throw 'Approved retry was not performed' }
+          if (!(Test-Path (Join-Path $retryOld 'project.json')) -or !(Test-Path (Join-Path $retryOld 'ffmpeg.dll')) -or (Test-Path (Join-Path $retryOld 'My Watch.exe'))) { throw 'Residual retry damaged personal data or did not remove the old app' }
+          Write-Host 'Confirmed retry of locked residue and safe preservation of personal files.'
           # Explicitly keep the old program, even if its uninstall registry
           # string is missing. Do not execute or remove it.
           Remove-ItemProperty -LiteralPath $registry.PSPath -Name UninstallString
@@ -163,12 +194,28 @@ jobs:
           if ($keep.ExitCode -ne 0) { throw "Keep-old install failed: $($keep.ExitCode)" }
           if ((Get-Content $marker -Raw) -ne 'fresh') { throw 'Migration choice not saved when old data is absent' }
           if ((Get-FileHash $recoveredExe).Hash -ne $keepHash) { throw 'Keep-old changed previous executable' }
-          $target = "$keepTarget - 1.2.5"
+          $target = "$keepTarget - 1.2.6"
           $exe = Join-Path $target 'My Watch.exe'
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
           if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Keep-old new program missing' }
           if ($shell.CreateShortcut((Join-Path $desktop 'My Watch.lnk')).TargetPath -ne $exe) { throw 'Keep-old shortcut does not point to new application' }
           Write-Host 'Explicit keep-old mode and missing registry uninstall string verified.'
+          # Legacy profile only: explicitly transfer the verified backup into
+          # the new canonical data directory, before launching the program.
+          $legacyDir = Join-Path $env:APPDATA 'mi-wach'
+          New-Item -ItemType Directory -Force -Path $legacyDir | Out-Null
+          $legacyFile = Join-Path $legacyDir 'my-watch-data.json'
+          Set-Content $legacyFile -Value '{"version":1,"language":"en","models":[],"appMemory":{},"userFiles":[],"settings":{}}' -Encoding utf8
+          $legacyHash = (Get-FileHash $legacyFile).Hash
+          $legacyTarget = Join-Path (Split-Path $target -Parent) 'MyWatchLegacyRestore'
+          $legacyInstall = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$legacyTarget" -Wait -PassThru
+          if ($legacyInstall.ExitCode -ne 0) { throw "Legacy restore install failed: $($legacyInstall.ExitCode)" }
+          if (!(Test-Path $dataFile) -or (Get-FileHash $dataFile).Hash -ne $legacyHash) { throw 'Legacy profile not restored from the verified backup' }
+          if ((Get-FileHash $legacyFile).Hash -ne $legacyHash) { throw 'Original legacy data changed' }
+          $target = "$legacyTarget - 1.2.6"
+          $exe = Join-Path $target 'My Watch.exe'
+          $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
+          Write-Host 'Verified physical legacy data transfer before program launch.'
           $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed: $($uninstall.ExitCode)" }
           for ($i=0; $i -lt 20 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
