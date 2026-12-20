@@ -28,10 +28,23 @@
 Var mwUserDir
 Var mwMachineDir
 Var mwUserVersion
+Var mwUserUninstall
+Var mwMachineUninstall
 Var mwMachineVersion
 Var mwMigrationChoice
 Var mwHasData
 Var mwRemovalConsent
+Var mwAllowRecovery
+Var mwRecovered
+Var mwRecoveryReason
+Var mwRecoveryOldDir
+Var mwRecoveryBase
+Var mwRecoveryTarget
+Var mwRecoveryCount
+Var mwRecoveryUserDir
+Var mwRecoveryMachineDir
+Var mwRecoveryExtraDir
+Var mwRecoveryScope
 
 !macro MWBackupFile SOURCE TAG
   ${If} ${FileExists} "${SOURCE}"
@@ -63,8 +76,16 @@ Var mwRemovalConsent
 !macro customInit
   StrCpy $mwMigrationChoice ""
   StrCpy $mwHasData "0"
+  StrCpy $mwRemovalConsent "no"
+  StrCpy $mwAllowRecovery "no"
+  StrCpy $mwRecovered "no"
+  StrCpy $mwRecoveryUserDir ""
+  StrCpy $mwRecoveryMachineDir ""
+  StrCpy $mwRecoveryExtraDir ""
   ReadRegStr $mwUserDir HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
   ReadRegStr $mwMachineDir HKLM "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  ReadRegStr $mwUserUninstall HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+  ReadRegStr $mwMachineUninstall HKLM "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
   ReadRegStr $mwUserVersion HKCU "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
   ReadRegStr $mwMachineVersion HKLM "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
   StrCmp $mwUserVersion "" 0 +2
@@ -78,6 +99,8 @@ Var mwRemovalConsent
   ${EndIf}
   ${If} $mwUserDir != ""
   ${OrIf} $mwMachineDir != ""
+  ${OrIf} $mwUserUninstall != ""
+  ${OrIf} $mwMachineUninstall != ""
   ${OrIf} $mwHasData == "1"
     ; Interactive consent remains the default. Explicit CLI consent is available
     ; for unattended deployment and regression tests, never implied by /S.
@@ -85,12 +108,24 @@ Var mwRemovalConsent
     ${If} ${Silent}
       ${GetParameters} $R5
       ClearErrors
-      ${GetOptions} $R5 "/MWCONFIRMREMOVE" $R6
-      ${If} ${Errors}
-        SetErrorLevel 1
-        Quit
+      ${GetOptions} $R5 "/MWKEEPOLD" $R6
+      ${IfNot} ${Errors}
+        StrCpy $mwRemovalConsent "keep"
+        StrCpy $mwAllowRecovery "yes"
+      ${Else}
+        ClearErrors
+        ${GetOptions} $R5 "/MWCONFIRMREMOVE" $R6
+        ${If} ${Errors}
+          SetErrorLevel 1
+          Quit
+        ${EndIf}
+        StrCpy $mwRemovalConsent "yes"
+        ClearErrors
+        ${GetOptions} $R5 "/MWALLOWRECOVERY" $R6
+        ${IfNot} ${Errors}
+          StrCpy $mwAllowRecovery "yes"
+        ${EndIf}
       ${EndIf}
-      StrCpy $mwRemovalConsent "yes"
       ${If} $mwHasData == "1"
         ClearErrors
         ${GetOptions} $R5 "/MWMIGRATE=" $mwMigrationChoice
@@ -105,9 +140,19 @@ Var mwRemovalConsent
     !insertmacro MWCheckRunning
     ${If} $mwUserDir != ""
     ${OrIf} $mwMachineDir != ""
-      ${If} $mwRemovalConsent != "yes"
-      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Діагностика: знайдено зареєстровану інсталяцію My Watch.$\r$\nНова версія: ${VERSION}$\r$\nДля користувача: $mwUserVersion — $mwUserDir$\r$\nДля всіх користувачів: $mwMachineVersion — $mwMachineDir$\r$\nСтара версія може заважати новій. Видалити старі програмні файли та продовжити оновлення? Персональні проєкти з папки інсталяції треба заздалегідь перенести в Документи.$\r$\nНі — скасувати оновлення без видалення." IDYES +2
-      Quit
+    ${OrIf} $mwUserUninstall != ""
+    ${OrIf} $mwMachineUninstall != ""
+      ${If} $mwRemovalConsent == "no"
+        MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2 "Діагностика: знайдено стару інсталяцію My Watch.$\r$\nНова версія: ${VERSION}$\r$\nДля користувача: $mwUserVersion — $mwUserDir$\r$\nДля всіх користувачів: $mwMachineVersion — $mwMachineDir$\r$\nСтара версія може заважати новій. Так — спробувати видалити стару програму (спочатку перенесіть власні проєкти з її папки). Ні — залишити старі файли й встановити нову версію в окрему папку із новими ярликами. Скасувати — припинити." IDYES mw_remove_old IDNO mw_keep_old
+        SetErrorLevel 1
+        Quit
+        mw_remove_old:
+          StrCpy $mwRemovalConsent "yes"
+          Goto mw_removal_decided
+        mw_keep_old:
+          StrCpy $mwRemovalConsent "keep"
+          StrCpy $mwAllowRecovery "yes"
+        mw_removal_decided:
       ${EndIf}
     ${EndIf}
     ${If} $mwHasData == "1"
@@ -130,26 +175,22 @@ Var mwRemovalConsent
   ${EndIf}
 !macroend
 
-; Detect leftovers in the selected destination even when registration is missing.
-!macro customPageAfterChangeDir
-Function MWCheckDestination
-  ${If} $INSTDIR != $mwUserDir
-  ${AndIf} $INSTDIR != $mwMachineDir
-    ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-    ${OrIf} ${FileExists} "$INSTDIR\uninstallerIcon.ico"
-    ${OrIf} ${FileExists} "$INSTDIR\resources\app.asar"
-      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Обрана папка містить залишки My Watch від попередньої інсталяції, але не збігається з зареєстрованою папкою.$\r$\n$INSTDIR$\r$\nЗалишки можуть заважати оновленню. Радимо вибрати нову порожню папку. Так — продовжити перезапис відомих програмних файлів; Ні — скасувати, щоб обрати іншу папку. Невідомі папки автоматично не видаляються." IDYES +2
-      Quit
-    ${EndIf}
-  ${EndIf}
-  ; This is a diagnostic step, not a separate visual page.
-  Abort
-FunctionEnd
-  Page custom MWCheckDestination
-!macroend
-
 ; Save the decision only after extraction and registration succeeded.
 !macro customInstall
+  ${If} $mwRecovered == "yes"
+    SetShellVarContext current
+    CreateDirectory "$APPDATA\My Watch Setup"
+    ClearErrors
+    FileOpen $R1 "$APPDATA\My Watch Setup\recovery-previous.txt" w
+    ${IfNot} ${Errors}
+      FileWrite $R1 "New install: $INSTDIR$\r$\nPrevious user install: $mwRecoveryUserDir$\r$\nPrevious machine install: $mwRecoveryMachineDir$\r$\nOther old folder: $mwRecoveryExtraDir$\r$\nDo not run an old uninstaller; remove only the old folder manually after verifying the new app."
+      FileClose $R1
+    ${EndIf}
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
+    MessageBox MB_OK|MB_ICONINFORMATION "My Watch встановлено в окрему папку:$\r$\n$INSTDIR$\r$\nСтарі файли, що залишилися:$\r$\n$mwRecoveryUserDir$\r$\n$mwRecoveryMachineDir$\r$\n$mwRecoveryExtraDir$\r$\nВідкривайте новий ярлик. Не запускайте старі деінсталятори! Після перевірки нової програми можете вручну видалити тільки стару папку, попередньо зберігши особисті файли." /SD IDOK
+  ${EndIf}
   ${If} $mwMigrationChoice != ""
     SetShellVarContext current
     ClearErrors
