@@ -28,7 +28,11 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP 'MyWatchSmoke'
           if ((Test-Path 'D:\') -and ($env:TEMP -notlike 'D:*')) { $target = 'D:\MyWatchSmoke' }
           $result = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$target" -Wait -PassThru
-          if ($result.ExitCode -ne 0) { throw "Install failed: $($result.ExitCode)" }
+          if ($result.ExitCode -ne 0) {
+            Write-Host "Installer path: $($installer.FullName)"
+            Get-WinEvent -FilterHashtable @{LogName='Application'; ID=1000,1001; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List TimeCreated,Message | Out-String | Write-Host
+            throw "Install failed: $($result.ExitCode)"
+          }
           $exe = Join-Path $target 'My Watch.exe'
           if (!(Test-Path $exe)) { $target = Join-Path $target 'My Watch'; $exe = Join-Path $target 'My Watch.exe' }
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe')) {
