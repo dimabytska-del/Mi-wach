@@ -223,7 +223,7 @@ jobs:
           if (!(Test-Path $recoveredExe) -or !(Test-Path $personal)) { throw 'New uninstall removed preserved older files' }
           Write-Host 'Clean install, Update.exe, refusal of silent upgrade, separate recovery, keep-old, and uninstall verified.'
           # Let the NSIS temporary uninstaller child fully exit after the parent returns.
-          Start-Sleep -Seconds 3
+          Start-Sleep -Seconds 10
           # Clean explicit installs must use the exact user-selected folder.
           $programs = [Environment]::GetFolderPath('Programs')
           $desktopLink = Join-Path $desktop 'My Watch.lnk'
@@ -233,12 +233,15 @@ jobs:
             $installed = Start-Process $installer.FullName -ArgumentList "/S /MWMIGRATE=reuse /MWSHORTCUTS=$choice /D=$chosen" -Wait -PassThru
             if ($installed.ExitCode -ne 0 -or !(Test-Path (Join-Path $chosen 'My Watch.exe'))) {
               Write-Host "Requested folder: $chosen"
+              Get-Content (Join-Path $env:TEMP 'my-watch-setup-debug.txt') -Tail 35 -ErrorAction SilentlyContinue | Write-Host
+              Start-Sleep -Seconds 5
               Get-ChildItem $chosen -ErrorAction SilentlyContinue | Select-Object Name,Length | Format-Table | Out-String | Write-Host
               Get-Content $progressFile -ErrorAction SilentlyContinue | Write-Host
               Get-Content (Join-Path $env:APPDATA 'My Watch Setup\shortcut-choice.txt') -ErrorAction SilentlyContinue | Write-Host
               Get-WinEvent -FilterHashtable @{LogName='Application'; ID=1000,1001; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Select-Object -First 8 | Format-List TimeCreated,Message | Out-String | Write-Host
               throw "Exact-folder install failed ($choice): $($installed.ExitCode)"
             }
+            Write-Host "Installed choice: $choice in $chosen"
             $wantDesktop = $choice -in @('desktop','both')
             $wantStart = $choice -in @('start','both')
             if ((Test-Path $desktopLink) -ne $wantDesktop) { throw "Wrong desktop choice: $choice" }
@@ -246,13 +249,17 @@ jobs:
             if ($choice -eq 'both') {
               # Upgrade an otherwise empty installation into the same folder.
               $same = Start-Process $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /MWSHORTCUTS=both /D=$chosen" -Wait -PassThru
-              if ($same.ExitCode -ne 0 -or !(Test-Path (Join-Path $chosen 'My Watch.exe')) -or (Test-Path "$chosen - 1.2.7")) { throw "Same-folder recovery failed: $($same.ExitCode)" }
+              if ($same.ExitCode -ne 0 -or !(Test-Path (Join-Path $chosen 'My Watch.exe')) -or (Test-Path "$chosen - 1.2.7")) {
+                Get-ChildItem $chosen -Recurse -ErrorAction SilentlyContinue | Select-Object -First 30 FullName | Format-Table | Out-String | Write-Host
+                Get-Content (Join-Path $env:APPDATA 'My Watch Setup\cleanup-user.txt') -ErrorAction SilentlyContinue | Write-Host
+                throw "Same-folder recovery failed: $($same.ExitCode)"
+              }
               if ($shell.CreateShortcut($desktopLink).TargetPath -ne (Join-Path $chosen 'My Watch.exe')) { throw 'Same-folder shortcut incorrect' }
             }
             $removed = Start-Process (Join-Path $chosen 'Uninstall My Watch.exe') -ArgumentList '/S' -Wait -PassThru
             if ($removed.ExitCode -ne 0) { throw "Uninstall after $choice failed" }
             for ($i=0; $i -lt 20 -and (Test-Path (Join-Path $chosen 'My Watch.exe')); $i++) { Start-Sleep -Seconds 1 }
-            Start-Sleep -Seconds 3
+            Start-Sleep -Seconds 10
           }
           Write-Host 'Exact custom installation folder, four independent shortcut combinations, and same-folder upgrade verified.'
       - uses: actions/upload-artifact@v4
