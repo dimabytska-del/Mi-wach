@@ -276,6 +276,17 @@ internal static class SetupUI
         }
     }
 
+    // Process.GetProcessesByName is independent of localized tasklist output
+    // and does not depend on the legacy nsProcess native plugin.
+    static int CheckRunning()
+    {
+        try {
+            Process[] processes = Process.GetProcessesByName("My Watch");
+            try { return processes.Length > 0 ? 10 : 11; }
+            finally { foreach (Process process in processes) process.Dispose(); }
+        } catch { return 12; }
+    }
+
     static void PinHelp()
     {
         MessageBox.Show("У меню «Пуск» знайди My Watch у списку всіх програм. Натисни правою кнопкою миші й обери «Закріпити на початковому екрані». Для панелі завдань обери «Додатково» → «Закріпити на панелі завдань», якщо цей пункт доступний.", "Nova Watch — закріплення в Windows", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -410,6 +421,7 @@ internal static class SetupUI
         try
         {
             if (args.Length == 2 && args[0] == "--art") { Art(args[1]); return 0; }
+            if (args.Length == 1 && args[0] == "--running") return CheckRunning();
             if (args.Length == 2 && args[0] == "--vacate-folder") return VacateEmptyFolder(args[1]);
             if (args.Length >= 3 && args[0] == "--path-policy") return PathPolicy(args);
             if (args.Length >= 3 && args[0] == "--remove-stale-link") return RemoveStaleLink(args);
