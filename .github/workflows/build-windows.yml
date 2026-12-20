@@ -42,7 +42,7 @@ jobs:
           # Reproduce an old broken uninstaller, while preserving the original
           # application layout and registration. The new installer must not run it.
           $oldRegistry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
-            Where-Object { $_.GetValue('DisplayName') -eq 'My Watch' } | Select-Object -First 1
+            Where-Object { $_.GetValue('DisplayName') -like 'My Watch*' } | Select-Object -First 1
           if (!$oldRegistry) { throw 'My Watch registration not found' }
           $oldRegistry.SetValue('DisplayVersion', '1.2.1')
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
