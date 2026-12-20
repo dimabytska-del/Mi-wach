@@ -27,16 +27,13 @@
 !ifndef BUILD_UNINSTALLER
 Var mwUserDir
 Var mwMachineDir
-Var mwUserVersion
 Var mwUserUninstall
 Var mwMachineUninstall
-Var mwMachineVersion
 Var mwMigrationChoice
 Var mwHasData
 Var mwRemovalConsent
 Var mwAllowRecovery
 Var mwRecovered
-Var mwRecoveryReason
 Var mwRecoveryOldDir
 Var mwRecoveryBase
 Var mwRecoveryTarget
@@ -47,6 +44,8 @@ Var mwRecoveryExtraDir
 Var mwRecoveryScope
 Var mwCleanupResult
 Var mwCleanupFailed
+Var mwOldDetected
+Var mwConsentResult
 
 !macro MWBackupFile SOURCE TAG
   ${If} ${FileExists} "${SOURCE}"
@@ -75,9 +74,92 @@ Var mwCleanupFailed
   ${EndIf}
 !macroend
 
+; Each decision is independent, including when a previous installation
+; exists but its saved-data file has not been created.
+!macro customHeader
+Function MWAskConsents
+  SetShellVarContext current
+  !insertmacro MWCheckRunning
+  ${If} ${Silent}
+    ${GetParameters} $R5
+    ${If} $mwOldDetected == "1"
+    ${AndIf} $mwRemovalConsent == "no"
+      ClearErrors
+      ${GetOptions} $R5 "/MWKEEPOLD" $R6
+      ${IfNot} ${Errors}
+        StrCpy $mwRemovalConsent "keep"
+      ${Else}
+        ClearErrors
+        ${GetOptions} $R5 "/MWCONFIRMREMOVE" $R6
+        ${If} ${Errors}
+          SetErrorLevel 1
+          Quit
+        ${EndIf}
+        StrCpy $mwRemovalConsent "yes"
+      ${EndIf}
+      StrCpy $mwAllowRecovery "yes"
+    ${EndIf}
+    ${If} $mwMigrationChoice == ""
+      ClearErrors
+      ${GetOptions} $R5 "/MWMIGRATE=" $mwMigrationChoice
+      ${If} $mwMigrationChoice != "reuse"
+      ${AndIf} $mwMigrationChoice != "fresh"
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+    ${EndIf}
+  ${Else}
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\MWSetupUI.exe" "${BUILD_RESOURCES_DIR}\generated\SetupUI.exe"
+    ${If} $mwOldDetected == "1"
+    ${AndIf} $mwRemovalConsent == "no"
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\MWSetupUI.exe" remove ${VERSION} $mwHasData $mwOldDetected' $mwConsentResult
+      ${If} ${Errors}
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+      ${If} $mwConsentResult == 10
+        StrCpy $mwRemovalConsent "yes"
+      ${ElseIf} $mwConsentResult == 11
+        StrCpy $mwRemovalConsent "keep"
+      ${Else}
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+      StrCpy $mwAllowRecovery "yes"
+    ${EndIf}
+    ${If} $mwMigrationChoice == ""
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\MWSetupUI.exe" migrate ${VERSION} $mwHasData $mwOldDetected' $mwConsentResult
+      ${If} ${Errors}
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+      ${If} $mwConsentResult == 10
+        StrCpy $mwMigrationChoice "reuse"
+      ${ElseIf} $mwConsentResult == 11
+        StrCpy $mwMigrationChoice "fresh"
+      ${Else}
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; Nothing is copied until both decisions have been made. Personal files and
+  ; unrelated application data are never removed by the installer.
+  !insertmacro MWBackupFile "$APPDATA\My Watch\my-watch-data.json" primary
+  !insertmacro MWBackupFile "$APPDATA\mi-wach\my-watch-data.json" legacy
+  ${If} $installMode == "all"
+    SetShellVarContext all
+  ${EndIf}
+FunctionEnd
+!macroend
+
 !macro customInit
   StrCpy $mwMigrationChoice ""
   StrCpy $mwHasData "0"
+  StrCpy $mwOldDetected "0"
   StrCpy $mwRemovalConsent "no"
   StrCpy $mwAllowRecovery "no"
   StrCpy $mwRecovered "no"
@@ -88,86 +170,20 @@ Var mwCleanupFailed
   ReadRegStr $mwMachineDir HKLM "${INSTALL_REGISTRY_KEY}" "InstallLocation"
   ReadRegStr $mwUserUninstall HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
   ReadRegStr $mwMachineUninstall HKLM "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
-  ReadRegStr $mwUserVersion HKCU "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
-  ReadRegStr $mwMachineVersion HKLM "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
-  StrCmp $mwUserVersion "" 0 +2
-    StrCpy $mwUserVersion "невідома"
-  StrCmp $mwMachineVersion "" 0 +2
-    StrCpy $mwMachineVersion "невідома"
+  ${If} $mwUserDir != ""
+  ${OrIf} $mwMachineDir != ""
+  ${OrIf} $mwUserUninstall != ""
+  ${OrIf} $mwMachineUninstall != ""
+    StrCpy $mwOldDetected "1"
+  ${EndIf}
   SetShellVarContext current
   ${If} ${FileExists} "$APPDATA\My Watch\my-watch-data.json"
   ${OrIf} ${FileExists} "$APPDATA\mi-wach\my-watch-data.json"
     StrCpy $mwHasData "1"
   ${EndIf}
-  ${If} $mwUserDir != ""
-  ${OrIf} $mwMachineDir != ""
-  ${OrIf} $mwUserUninstall != ""
-  ${OrIf} $mwMachineUninstall != ""
+  ${If} $mwOldDetected == "1"
   ${OrIf} $mwHasData == "1"
-    ; Interactive consent remains the default. Explicit CLI consent is available
-    ; for unattended deployment and regression tests, never implied by /S.
-    StrCpy $mwRemovalConsent "no"
-    ${If} ${Silent}
-      ${GetParameters} $R5
-      ClearErrors
-      ${GetOptions} $R5 "/MWKEEPOLD" $R6
-      ${IfNot} ${Errors}
-        StrCpy $mwRemovalConsent "keep"
-        StrCpy $mwAllowRecovery "yes"
-      ${Else}
-        ClearErrors
-        ${GetOptions} $R5 "/MWCONFIRMREMOVE" $R6
-        ${If} ${Errors}
-          SetErrorLevel 1
-          Quit
-        ${EndIf}
-        StrCpy $mwRemovalConsent "yes"
-        StrCpy $mwAllowRecovery "yes"
-      ${EndIf}
-      ${If} $mwHasData == "1"
-        ClearErrors
-        ${GetOptions} $R5 "/MWMIGRATE=" $mwMigrationChoice
-        ${If} $mwMigrationChoice != "reuse"
-        ${AndIf} $mwMigrationChoice != "fresh"
-          SetErrorLevel 1
-          Quit
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-    ; Ensure that the old app has finished saving before copying its data.
-    !insertmacro MWCheckRunning
-    ${If} $mwUserDir != ""
-    ${OrIf} $mwMachineDir != ""
-    ${OrIf} $mwUserUninstall != ""
-    ${OrIf} $mwMachineUninstall != ""
-      ${If} $mwRemovalConsent == "no"
-        MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2 "Діагностика: знайдено стару інсталяцію My Watch.$\r$\nНова версія: ${VERSION}$\r$\nДля користувача: $mwUserVersion — $mwUserDir$\r$\nДля всіх користувачів: $mwMachineVersion — $mwMachineDir$\r$\nСтара версія може заважати новій. Так — встановити нову версію, потім автоматично видалити відомі файли старої програми (особисті проєкти залишаться). Ні — залишити старі файли й встановити нову версію в окрему папку із новими ярликами. Скасувати — припинити." IDYES mw_remove_old IDNO mw_keep_old
-        SetErrorLevel 1
-        Quit
-        mw_remove_old:
-          StrCpy $mwRemovalConsent "yes"
-          StrCpy $mwAllowRecovery "yes"
-          Goto mw_removal_decided
-        mw_keep_old:
-          StrCpy $mwRemovalConsent "keep"
-          StrCpy $mwAllowRecovery "yes"
-        mw_removal_decided:
-      ${EndIf}
-    ${EndIf}
-    ${If} $mwHasData == "1"
-      ${If} $mwMigrationChoice == ""
-      MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON1 "Знайдено збережені дані My Watch. Перенести налаштування, мову, моделі та стан редактора до нової версії?$\r$\nТак — зберегти й використовувати.$\r$\nНі — почати з чистого стану, залишивши резервну копію старих даних.$\r$\nСкасувати — нічого не змінювати." IDYES mw_reuse IDNO mw_fresh
-      Quit
-      mw_reuse:
-        StrCpy $mwMigrationChoice "reuse"
-        Goto mw_backup
-      mw_fresh:
-        StrCpy $mwMigrationChoice "fresh"
-      mw_backup:
-      ${EndIf}
-        !insertmacro MWBackupFile "$APPDATA\My Watch\my-watch-data.json" primary
-        !insertmacro MWBackupFile "$APPDATA\mi-wach\my-watch-data.json" legacy
-    ${EndIf}
+    Call MWAskConsents
   ${EndIf}
   ${If} $installMode == "all"
     SetShellVarContext all
