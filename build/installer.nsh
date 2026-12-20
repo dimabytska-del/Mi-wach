@@ -3,11 +3,19 @@
 ; Native process enumeration: no localized tasklist text and no forced termination.
 ; Expanded in both the installer and the newly generated uninstaller.
 !macro MWCheckRunning
+  InitPluginsDir
+  ${IfNot} ${FileExists} "$PLUGINSDIR\MWProcessCheck.exe"
+    File "/oname=$PLUGINSDIR\MWProcessCheck.exe" "${BUILD_RESOURCES_DIR}\generated\SetupUI.exe"
+  ${EndIf}
   ${Do}
-    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
-    ${If} $R0 == 603
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\MWProcessCheck.exe" --running' $R0
+    ${If} ${Errors}
+      StrCpy $R0 12
+    ${EndIf}
+    ${If} $R0 == 11
       ${ExitDo}
-    ${ElseIf} $R0 == 0
+    ${ElseIf} $R0 == 10
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "My Watch ще працює. Збережіть проєкт. Біля годинника Windows відкрийте приховані значки, натисніть правою кнопкою My Watch та оберіть «Вийти повністю». Після виходу натисніть Повторити. Інсталятор не завершує програму примусово." /SD IDCANCEL IDRETRY +3
       SetErrorLevel 2
       Quit
