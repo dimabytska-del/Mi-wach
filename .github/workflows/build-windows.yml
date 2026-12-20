@@ -26,6 +26,7 @@ jobs:
           $installer = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
           if (!$installer) { throw 'Installer not found' }
           $target = Join-Path $env:RUNNER_TEMP 'MyWatchSmoke'
+          if ((Test-Path 'D:\') -and ($env:TEMP -notlike 'D:*')) { $target = 'D:\MyWatchSmoke' }
           $result = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$target" -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Install failed: $($result.ExitCode)" }
           $exe = Join-Path $target 'My Watch.exe'
@@ -38,7 +39,50 @@ jobs:
           $again = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$target" -Wait -PassThru
           if ($again.ExitCode -eq 0) { throw 'Silent upgrade unexpectedly accepted' }
           if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $before) { throw 'Silent upgrade changed existing files' }
+          # Reproduce an old broken uninstaller, while preserving the original
+          # application layout and registration. The new installer must not run it.
+          $oldRegistry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -eq 'My Watch' } | Select-Object -First 1
+          if (!$oldRegistry) { throw 'My Watch registration not found' }
+          $oldRegistry.SetValue('DisplayVersion', '1.2.1')
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
+          Set-Content -Path $uninstaller -Value 'Broken old uninstaller fixture' -Encoding ascii
+          $dataDir = Join-Path $env:APPDATA 'My Watch'
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+          $dataFile = Join-Path $dataDir 'my-watch-data.json'
+          Set-Content -Path $dataFile -Value '{"version":1,"language":"en","settings":{"backgroundUpdates":false}}' -Encoding utf8
+          $dataHash = (Get-FileHash $dataFile -Algorithm SHA256).Hash
+          # A real process named My Watch.exe must block the upgrade; it must
+          # not be terminated automatically. Simulate it using a copy of ping.
+          $mock = Join-Path $env:RUNNER_TEMP 'mock-running-app'
+          New-Item -ItemType Directory -Force -Path $mock | Out-Null
+          Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') (Join-Path $mock 'My Watch.exe')
+          $running = Start-Process (Join-Path $mock 'My Watch.exe') -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
+          try {
+            Start-Sleep -Seconds 2
+            $running.Refresh()
+            if ($running.HasExited) { throw 'Running process fixture exited prematurely' }
+            $blocked = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
+            if ($blocked.ExitCode -ne 2) { throw "Expected running-app exit code 2, got $($blocked.ExitCode)" }
+            $running.Refresh()
+            if ($running.HasExited) { throw 'Installer terminated a running process without permission' }
+            if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $before) { throw 'Blocked upgrade modified application' }
+          } finally {
+            if (!$running.HasExited) { Stop-Process -Id $running.Id -Force }
+            $running.WaitForExit()
+          }
+          $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
+          if ($upgrade.ExitCode -ne 0) { throw "Recovery upgrade failed: $($upgrade.ExitCode)" }
+          if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Repaired upgrade did not reinstall program' }
+          $newRegistry = Get-Item $oldRegistry.PSPath
+          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.2') { throw 'Upgrade registration not updated' }
+          if ((Get-FileHash $dataFile -Algorithm SHA256).Hash -ne $dataHash) { throw 'Saved data modified during upgrade' }
+          $backupDir = Join-Path $env:APPDATA 'My Watch Backups'
+          $backups = Get-ChildItem $backupDir -Filter 'my-watch-data.json' -Recurse
+          if (!($backups | Where-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash -eq $dataHash })) { throw 'Verified backup not found' }
+          $marker = Join-Path $env:APPDATA 'My Watch Setup\migration-choice.txt'
+          if ((Get-Content $marker -Raw) -ne 'reuse') { throw 'Migration choice not saved' }
+          Write-Host 'Real running-process refusal and repair of broken old uninstaller verified.'
           $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed: $($uninstall.ExitCode)" }
           for ($i=0; $i -lt 20 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
