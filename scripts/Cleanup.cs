@@ -14,7 +14,7 @@ internal static class Cleanup
         "ffmpeg.dll", "icudtl.dat", "libEGL.dll", "libGLESv2.dll", "resources.pak",
         "snapshot_blob.bin", "v8_context_snapshot.bin", "vk_swiftshader.dll",
         "vk_swiftshader_icd.json", "vulkan-1.dll", "LICENSE.electron.txt",
-        "LICENSES.chromium.html", "resources\\app.asar", "resources\\elevate.exe"
+        "LICENSES.chromium.html", "resources\\app.asar", "resources\\elevate.exe", "resources\\app-update.yml"
     };
     static readonly string[] Languages = ("af am ar bg bn ca cs da de el en-GB en-US es es-419 et fa fi fil fr gu he hi hr hu id it ja kn ko lt lv ml mr ms nb nl pl pt-BR pt-PT ro ru sk sl sr sv sw ta te th tr uk ur vi zh-CN zh-TW").Split(' ');
     static readonly StringComparison CI = StringComparison.OrdinalIgnoreCase;
