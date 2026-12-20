@@ -34,7 +34,7 @@ jobs:
             throw "Install failed: $($result.ExitCode)"
           }
           $exe = Join-Path $target 'My Watch.exe'
-          if (!(Test-Path $exe)) { $target = Join-Path $target 'My Watch'; $exe = Join-Path $target 'My Watch.exe' }
+          if (!(Test-Path $exe)) { throw "Exact requested directory not honored: $target" }
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe')) {
             if (!(Test-Path (Join-Path $target $file))) { throw "Missing installed file: $file" }
           }
@@ -93,7 +93,7 @@ jobs:
             $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /D=$target" -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) { throw "Recovery upgrade failed: $($upgrade.ExitCode)" }
           } finally { $locked.Dispose() }
-          $firstDir = "$target - 1.2.6"
+          $firstDir = "$target - 1.2.7"
           $firstExe = Join-Path $firstDir 'My Watch.exe'
           $firstUninstaller = Join-Path $firstDir 'Uninstall My Watch.exe'
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe','uninstallerIcon.ico','ffmpeg.dll','locales\en-US.pak')) {
@@ -104,7 +104,7 @@ jobs:
           }
           if ((Get-FileHash $personal).Hash -ne $personalHash) { throw 'Cleanup damaged personal files' }
           $newRegistry = Get-Item $oldRegistry.PSPath
-          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.6') { throw 'Upgrade registration not updated' }
+          if ($newRegistry.GetValue('DisplayVersion') -ne '1.2.7') { throw 'Upgrade registration not updated' }
           if ((Get-FileHash $dataFile -Algorithm SHA256).Hash -ne $dataHash) { throw 'Saved data modified during upgrade' }
           $backupDir = Join-Path $env:APPDATA 'My Watch Backups'
           $backups = Get-ChildItem $backupDir -Filter 'my-watch-data.json' -Recurse
@@ -141,7 +141,7 @@ jobs:
           if (!$newPathLine) { throw 'New installation path missing from recovery record' }
           $recoveredDir = $newPathLine.Substring('New install: '.Length)
           Write-Host "Actual new install directory: $recoveredDir"
-          if ($recoveredDir -eq $firstDir -or $recoveredDir.StartsWith("$firstDir\", [StringComparison]::OrdinalIgnoreCase) -or $recoveredDir -notlike "$secondTarget*") { throw "Recovery did not honor safe selected path: $recoveredDir" }
+          if ($recoveredDir -eq $firstDir -or $recoveredDir.StartsWith("$firstDir\", [StringComparison]::OrdinalIgnoreCase) -or $recoveredDir -ne "$secondTarget") { throw "Recovery did not honor safe selected path: $recoveredDir" }
           $recoveredExe = Join-Path $recoveredDir 'My Watch.exe'
           $recoveredUninstaller = Join-Path $recoveredDir 'Uninstall My Watch.exe'
           foreach ($file in @('My Watch.exe','Update.exe','resources\app.asar','Uninstall My Watch.exe')) {
@@ -194,7 +194,7 @@ jobs:
           if ($keep.ExitCode -ne 0) { throw "Keep-old install failed: $($keep.ExitCode)" }
           if ((Get-Content $marker -Raw) -ne 'fresh') { throw 'Migration choice not saved when old data is absent' }
           if ((Get-FileHash $recoveredExe).Hash -ne $keepHash) { throw 'Keep-old changed previous executable' }
-          $target = "$keepTarget - 1.2.6"
+          $target = $keepTarget
           $exe = Join-Path $target 'My Watch.exe'
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
           if (!(Test-Path $exe) -or !(Test-Path $uninstaller)) { throw 'Keep-old new program missing' }
@@ -212,7 +212,7 @@ jobs:
           if ($legacyInstall.ExitCode -ne 0) { throw "Legacy restore install failed: $($legacyInstall.ExitCode)" }
           if (!(Test-Path $dataFile) -or (Get-FileHash $dataFile).Hash -ne $legacyHash) { throw 'Legacy profile not restored from the verified backup' }
           if ((Get-FileHash $legacyFile).Hash -ne $legacyHash) { throw 'Original legacy data changed' }
-          $target = "$legacyTarget - 1.2.6"
+          $target = $legacyTarget
           $exe = Join-Path $target 'My Watch.exe'
           $uninstaller = Join-Path $target 'Uninstall My Watch.exe'
           Write-Host 'Verified physical legacy data transfer before program launch.'
@@ -222,6 +222,29 @@ jobs:
           if (Test-Path $exe) { throw 'Uninstall did not remove the program' }
           if (!(Test-Path $recoveredExe) -or !(Test-Path $personal)) { throw 'New uninstall removed preserved older files' }
           Write-Host 'Clean install, Update.exe, refusal of silent upgrade, separate recovery, keep-old, and uninstall verified.'
+          # Clean explicit installs must use the exact user-selected folder.
+          $programs = [Environment]::GetFolderPath('Programs')
+          $desktopLink = Join-Path $desktop 'My Watch.lnk'
+          $startLink = Join-Path $programs 'My Watch.lnk'
+          foreach ($choice in @('none','desktop','start','both')) {
+            $chosen = Join-Path $env:RUNNER_TEMP "exact-my-wach-$choice"
+            $installed = Start-Process $installer.FullName -ArgumentList "/S /MWMIGRATE=reuse /MWSHORTCUTS=$choice /D=$chosen" -Wait -PassThru
+            if ($installed.ExitCode -ne 0 -or !(Test-Path (Join-Path $chosen 'My Watch.exe'))) { throw "Exact-folder install failed ($choice): $($installed.ExitCode)" }
+            $wantDesktop = $choice -in @('desktop','both')
+            $wantStart = $choice -in @('start','both')
+            if ((Test-Path $desktopLink) -ne $wantDesktop) { throw "Wrong desktop choice: $choice" }
+            if ((Test-Path $startLink) -ne $wantStart) { throw "Wrong Start menu choice: $choice" }
+            if ($choice -eq 'both') {
+              # Upgrade an otherwise empty installation into the same folder.
+              $same = Start-Process $installer.FullName -ArgumentList "/S /MWCONFIRMREMOVE /MWMIGRATE=reuse /MWSHORTCUTS=both /D=$chosen" -Wait -PassThru
+              if ($same.ExitCode -ne 0 -or !(Test-Path (Join-Path $chosen 'My Watch.exe')) -or (Test-Path "$chosen - 1.2.7")) { throw "Same-folder recovery failed: $($same.ExitCode)" }
+              if ($shell.CreateShortcut($desktopLink).TargetPath -ne (Join-Path $chosen 'My Watch.exe')) { throw 'Same-folder shortcut incorrect' }
+            }
+            $removed = Start-Process (Join-Path $chosen 'Uninstall My Watch.exe') -ArgumentList '/S' -Wait -PassThru
+            if ($removed.ExitCode -ne 0) { throw "Uninstall after $choice failed" }
+            for ($i=0; $i -lt 20 -and (Test-Path (Join-Path $chosen 'My Watch.exe')); $i++) { Start-Sleep -Seconds 1 }
+          }
+          Write-Host 'Exact custom installation folder, four independent shortcut combinations, and same-folder upgrade verified.'
       - uses: actions/upload-artifact@v4
         with:
           name: My-Watch-Installer-${{ github.ref_name }}
