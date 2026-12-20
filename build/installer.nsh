@@ -1,5 +1,29 @@
 ﻿; My Watch: diagnose registered installs, ask separately about data and removal.
 ; No custom recursive deletion. electron-builder performs the registered uninstall.
+; Native process enumeration: no localized tasklist text and no forced termination.
+; Expanded in both the installer and the newly generated uninstaller.
+!macro MWCheckRunning
+  ${Do}
+    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+    ${If} $R0 == 603
+      ${ExitDo}
+    ${ElseIf} $R0 == 0
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "My Watch ще працює. Закрийте його повністю (також у системному треї). Збережіть проєкт перед закриттям. Натисніть Повторити після виходу." /SD IDCANCEL IDRETRY +3
+      SetErrorLevel 2
+      Quit
+    ${Else}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Не вдалося перевірити процес My Watch (код $R0). Це не означає, що програма запущена. Закрийте My Watch і натисніть Повторити або скасуйте установку." /SD IDCANCEL IDRETRY +3
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+    Sleep 1000
+  ${Loop}
+!macroend
+
+!macro customCheckAppRunning
+  !insertmacro MWCheckRunning
+!macroend
+
 !ifndef BUILD_UNINSTALLER
 Var mwUserDir
 Var mwMachineDir
@@ -7,6 +31,7 @@ Var mwUserVersion
 Var mwMachineVersion
 Var mwMigrationChoice
 Var mwHasData
+Var mwRemovalConsent
 
 !macro MWBackupFile SOURCE TAG
   ${If} ${FileExists} "${SOURCE}"
@@ -54,24 +79,39 @@ Var mwHasData
   ${If} $mwUserDir != ""
   ${OrIf} $mwMachineDir != ""
   ${OrIf} $mwHasData == "1"
+    ; Interactive consent remains the default. Explicit CLI consent is available
+    ; for unattended deployment and regression tests, never implied by /S.
+    StrCpy $mwRemovalConsent "no"
     ${If} ${Silent}
-      ; An upgrade must not silently decide whether to reuse or remove data.
-      SetErrorLevel 1
-      Quit
-    ${EndIf}
-    ; Ensure that the old app has finished saving before copying its data.
-    mw_check_running:
-      !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
-      ${If} $R0 == 0
-        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "My Watch ще працює. Закрийте вікно та програму у системному треї (Вийти повністю), після чого натисніть Повторити." IDRETRY mw_check_running
+      ${GetParameters} $R5
+      ClearErrors
+      ${GetOptions} $R5 "/MWCONFIRMREMOVE" $R6
+      ${If} ${Errors}
+        SetErrorLevel 1
         Quit
       ${EndIf}
+      StrCpy $mwRemovalConsent "yes"
+      ${If} $mwHasData == "1"
+        ClearErrors
+        ${GetOptions} $R5 "/MWMIGRATE=" $mwMigrationChoice
+        ${If} $mwMigrationChoice != "reuse"
+        ${AndIf} $mwMigrationChoice != "fresh"
+          SetErrorLevel 1
+          Quit
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ; Ensure that the old app has finished saving before copying its data.
+    !insertmacro MWCheckRunning
     ${If} $mwUserDir != ""
     ${OrIf} $mwMachineDir != ""
+      ${If} $mwRemovalConsent != "yes"
       MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Діагностика: знайдено зареєстровану інсталяцію My Watch.$\r$\nНова версія: ${VERSION}$\r$\nДля користувача: $mwUserVersion — $mwUserDir$\r$\nДля всіх користувачів: $mwMachineVersion — $mwMachineDir$\r$\nСтара версія може заважати новій. Видалити старі програмні файли та продовжити оновлення? Персональні проєкти з папки інсталяції треба заздалегідь перенести в Документи.$\r$\nНі — скасувати оновлення без видалення." IDYES +2
       Quit
+      ${EndIf}
     ${EndIf}
     ${If} $mwHasData == "1"
+      ${If} $mwMigrationChoice == ""
       MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON1 "Знайдено збережені дані My Watch. Перенести налаштування, мову, моделі та стан редактора до нової версії?$\r$\nТак — зберегти й використовувати.$\r$\nНі — почати з чистого стану, залишивши резервну копію старих даних.$\r$\nСкасувати — нічого не змінювати." IDYES mw_reuse IDNO mw_fresh
       Quit
       mw_reuse:
@@ -80,6 +120,7 @@ Var mwHasData
       mw_fresh:
         StrCpy $mwMigrationChoice "fresh"
       mw_backup:
+      ${EndIf}
         !insertmacro MWBackupFile "$APPDATA\My Watch\my-watch-data.json" primary
         !insertmacro MWBackupFile "$APPDATA\mi-wach\my-watch-data.json" legacy
     ${EndIf}
