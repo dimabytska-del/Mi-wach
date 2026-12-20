@@ -57,6 +57,11 @@ Var mwBackupSource
 Var mwBackupHash
 Var mwRemainsPolicy
 Var mwRestoreFailed
+Var mwStaged
+Var mwShortcutChoice
+Var mwDesktop
+Var mwStartMenu
+Var mwPinHelp
 
 !macro MWBackupFile SOURCE TAG
   ${If} ${FileExists} "${SOURCE}"
@@ -217,7 +222,74 @@ FunctionEnd
   ClearErrors
 !macroend
 
+!macro MWAskShortcuts
+  StrCpy $mwDesktop "no"
+  StrCpy $mwStartMenu "no"
+  StrCpy $mwPinHelp "no"
+  ${If} ${Silent}
+    ; Existing silent automation retains both shortcuts unless explicit options.
+    StrCpy $mwShortcutChoice "both"
+    ${GetParameters} $R5
+    ClearErrors
+    ${GetOptions} $R5 "/MWSHORTCUTS=" $R6
+    ${IfNot} ${Errors}
+      StrCpy $mwShortcutChoice $R6
+    ${EndIf}
+    ${If} $mwShortcutChoice == "both"
+      StrCpy $mwDesktop "yes"
+      StrCpy $mwStartMenu "yes"
+    ${ElseIf} $mwShortcutChoice == "desktop"
+      StrCpy $mwDesktop "yes"
+    ${ElseIf} $mwShortcutChoice == "start"
+      StrCpy $mwStartMenu "yes"
+    ${ElseIf} $mwShortcutChoice != "none"
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+  ${Else}
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\MWSetupUI.exe" --shortcuts "$mwRecoveryBase" $mwStaged $mwRemovalConsent' $mwConsentResult
+    ${If} ${Errors}
+    ${OrIf} $mwConsentResult < 20
+    ${OrIf} $mwConsentResult > 27
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+    IntOp $R6 $mwConsentResult - 20
+    IntOp $R7 $R6 & 1
+    ${If} $R7 == 1
+      StrCpy $mwDesktop "yes"
+    ${EndIf}
+    IntOp $R7 $R6 & 2
+    ${If} $R7 == 2
+      StrCpy $mwStartMenu "yes"
+    ${EndIf}
+    IntOp $R7 $R6 & 4
+    ${If} $R7 == 4
+      StrCpy $mwPinHelp "yes"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+!macroend
+
+!macro MWApplyShortcuts
+  ${If} $mwStartMenu == "yes"
+    !insertmacro addStartMenuLink $keepShortcuts
+  ${ElseIf} $mwRemovalConsent == "yes"
+    ExecWait '"$PLUGINSDIR\MWSetupUI.exe" --remove-stale-link "$oldStartMenuLink" "$mwRecoveryUserDir" "$mwRecoveryMachineDir" "$mwRecoveryExtraDir"' $R8
+    ClearErrors
+  ${EndIf}
+  ${If} $mwDesktop == "yes"
+    !insertmacro addDesktopLink $keepShortcuts
+  ${ElseIf} $mwRemovalConsent == "yes"
+    ExecWait '"$PLUGINSDIR\MWSetupUI.exe" --remove-stale-link "$oldDesktopLink" "$mwRecoveryUserDir" "$mwRecoveryMachineDir" "$mwRecoveryExtraDir"' $R8
+    ClearErrors
+  ${EndIf}
+  StrCpy $launchLink "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+!macroend
+
 !macro MWPrepareInstallation
+  !insertmacro MWAskShortcuts
   SetDetailsPrint both
   SetDetailsView show
   InitPluginsDir
@@ -307,7 +379,29 @@ FunctionEnd
     !insertmacro MWStage scan skip "Перевірку залишків пропущено."
     !insertmacro MWStage remains skip "Видалення залишків пропущено."
   ${EndIf}
-  !insertmacro MWStage install active "Встановлення нової версії: реєстрація та ярлики..."
+  ${If} $mwStaged == "yes"
+  ${AndIf} $mwRemovalConsent == "yes"
+  ${AndIf} $mwCleanupFailed == "no"
+    ; Old directory or parent must be empty and not a reparse point before moving.
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\MWSetupUI.exe" --vacate-folder "$mwRecoveryBase"' $mwConsentResult
+    ${IfNot} ${Errors}
+    ${AndIf} $mwConsentResult == 0
+    ${AndIfNot} ${FileExists} "$mwRecoveryBase"
+    ${AndIfNot} ${FileExists} "$mwRecoveryBase\*.*"
+      SetOutPath "$TEMP"
+      ClearErrors
+      Rename "$INSTDIR" "$mwRecoveryBase"
+      ${IfNot} ${Errors}
+        StrCpy $INSTDIR "$mwRecoveryBase"
+        StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        StrCpy $mwStaged "no"
+      ${EndIf}
+      ClearErrors
+      SetOutPath "$INSTDIR"
+    ${EndIf}
+  ${EndIf}
+  !insertmacro MWStage install active "Встановлення нової версії: реєстрація та вибрані ярлики..."
 !macroend
 
 ; Transfer real saved data from the verified backup into the user's app data
@@ -348,7 +442,7 @@ FunctionEnd
 
 ; Registration succeeded. Persist the migration decision, report and log.
 !macro customInstall
-  !insertmacro MWStage install done "Нова версія встановлена, ярлики створено."
+  !insertmacro MWStage install done "Нова версія встановлена, вибір ярликів застосовано."
   SetShellVarContext current
   CreateDirectory "$APPDATA\My Watch Setup"
   !insertmacro MWRestoreData
@@ -377,6 +471,12 @@ FunctionEnd
       FileClose $R1
     ${EndIf}
   ${EndIf}
+  ClearErrors
+  FileOpen $R1 "$APPDATA\My Watch Setup\shortcut-choice.txt" w
+  ${IfNot} ${Errors}
+    FileWrite $R1 "Desktop: $mwDesktop$\r$\nStart menu: $mwStartMenu$\r$\nInstall path: $INSTDIR"
+    FileClose $R1
+  ${EndIf}
   !insertmacro MWStage finish done "Встановлення завершено."
   CopyFiles /SILENT "$mwProgressPath" "$APPDATA\My Watch Setup"
   ClearErrors
@@ -386,6 +486,14 @@ FunctionEnd
   ${If} $mwRecovered == "yes"
   ${AndIf} $mwCleanupFailed == "yes"
     MessageBox MB_OK|MB_ICONEXCLAMATION "Нову версію встановлено: $INSTDIR$\r$\nДеякі старі файли залишилися. Діагностика: $APPDATA\My Watch Setup\cleanup-*.txt. Відкривайте новий ярлик; не запускайте старі деінсталятори." /SD IDOK
+  ${EndIf}
+  ${If} $mwStaged == "yes"
+  ${AndIfNot} ${Silent}
+    MessageBox MB_OK|MB_ICONINFORMATION "Обрана папка залишилася зайнятою або її не можна було безпечно замінити. My Watch встановлено в: $INSTDIR. Ваші файли збережено."
+  ${EndIf}
+  ${If} $mwPinHelp == "yes"
+    ExecWait '"$PLUGINSDIR\MWSetupUI.exe" --pin-help' $R8
+    ClearErrors
   ${EndIf}
   ${If} $installMode == "all"
     SetShellVarContext all
