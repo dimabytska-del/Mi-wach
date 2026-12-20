@@ -39,7 +39,7 @@ $replacement = @'
 '@
 if (!$source.Contains('MY_WATCH_FIXED_UNINSTALLER_V1')) {
     if (!$source.Contains($original)) { throw 'Unexpected electron-builder NSIS template; migration patch not applied.' }
-    $source = $source.Replace($original, $replacement)
+    $source = $source.Replace($original, $replacement.Replace("`r`n", "`n"))
     $oldRetry = @'
     ${if} $R5 > 5
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY OneMoreAttempt
@@ -54,6 +54,8 @@ if (!$source.Contains('MY_WATCH_FIXED_UNINSTALLER_V1')) {
       Quit
     ${endIf}
 '@
+    $oldRetry = $oldRetry.Replace("`r`n", "`n")
+    $newRetry = $newRetry.Replace("`r`n", "`n")
     if (!$source.Contains($oldRetry)) { throw 'Unexpected legacy retry logic.' }
     $source = $source.Replace($oldRetry, $newRetry)
     $oldFallback = '    ifErrors TryInPlace CheckResult'
@@ -65,7 +67,7 @@ if (!$source.Contains('MY_WATCH_FIXED_UNINSTALLER_V1')) {
     ${endif}
 '@
     if (!$source.Contains($oldFallback)) { throw 'Unexpected legacy fallback logic.' }
-    $source = $source.Replace($oldFallback, $newFallback)
+    $source = $source.Replace($oldFallback, $newFallback.Replace("`r`n", "`n"))
     $oldError = @'
   IfErrors 0 +3
   DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
@@ -78,6 +80,8 @@ if (!$source.Contains('MY_WATCH_FIXED_UNINSTALLER_V1')) {
     Quit
   ${endif}
 '@
+    $oldError = $oldError.Replace("`r`n", "`n")
+    $newError = $newError.Replace("`r`n", "`n")
     if (!$source.Contains($oldError)) { throw 'Unexpected legacy error logic.' }
     $source = $source.Replace($oldError, $newError)
     [IO.File]::WriteAllText($template, $source, (New-Object System.Text.UTF8Encoding($true)))
