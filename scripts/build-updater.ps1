@@ -29,7 +29,8 @@ if ($art.ExitCode -ne 0 -or !(Test-Path (Join-Path $outputDir 'installerHeader.b
 $template = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\include\installUtil.nsh'
 $source = [IO.File]::ReadAllText($template).Replace("`r`n", "`n")
 $replacement = @'
-; MY_WATCH_RECOVERY_V4
+; MY_WATCH_RECOVERY_V5
+!insertmacro MWDefineConsentFunction
 Function MWRecoverInstall
   ${If} $mwAllowRecovery != "yes"
     StrCpy $mwOldDetected "1"
@@ -142,8 +143,8 @@ Function uninstallOldVersion
   Call MWRecoverInstall
 FunctionEnd
 '@
-if (!$source.Contains('MY_WATCH_RECOVERY_V4')) {
-    $regex = [regex]'(?s)(?:; MY_WATCH_RECOVERY_V[23]\nFunction MWRecoverInstall\n.*?\nFunctionEnd\n\n)?Function uninstallOldVersion\n.*?\nFunctionEnd'
+if (!$source.Contains('MY_WATCH_RECOVERY_V5')) {
+    $regex = [regex]'(?s)(?:; MY_WATCH_RECOVERY_V[234]\nFunction MWRecoverInstall\n.*?\nFunctionEnd\n\n)?Function uninstallOldVersion\n.*?\nFunctionEnd'
     if ($regex.Matches($source).Count -ne 1) { throw 'Unexpected NSIS uninstall function.' }
     $replacement = $replacement.Replace("`r`n", "`n")
     $source = $regex.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $replacement}, 1)
