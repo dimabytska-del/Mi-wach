@@ -71,7 +71,21 @@ Var mwDesktop
 Var mwStartMenu
 Var mwPinHelp
 
+!macro MWTrace TEXT
+  Push $R9
+  ClearErrors
+  FileOpen $R9 "$TEMP\my-watch-setup-debug.txt" a
+  ${IfNot} ${Errors}
+    FileSeek $R9 0 END
+    FileWrite $R9 "${TEXT}$\r$\n"
+    FileClose $R9
+  ${EndIf}
+  Pop $R9
+  ClearErrors
+!macroend
+
 !macro MWBackupFile SOURCE TAG
+  !insertmacro MWTrace "backup-${TAG}-start"
   ${If} ${FileExists} "${SOURCE}"
     ClearErrors
     CreateDirectory "$APPDATA\My Watch Backups"
@@ -81,9 +95,11 @@ Var mwPinHelp
     ClearErrors
     CreateDirectory "$R1"
     IfErrors mw_backup_fail_${TAG}
+    !insertmacro MWTrace "backup-${TAG}-copy"
     CopyFiles /SILENT "${SOURCE}" "$R1"
     IfErrors mw_backup_fail_${TAG}
     IfFileExists "$R1\my-watch-data.json" 0 mw_backup_fail_${TAG}
+    !insertmacro MWTrace "backup-${TAG}-hash"
     ${StdUtils.HashFile} $R2 "SHA2-512" "${SOURCE}"
     ${StdUtils.HashFile} $R3 "SHA2-512" "$R1\my-watch-data.json"
     StrLen $R4 $R2
@@ -94,6 +110,7 @@ Var mwPinHelp
       SetErrorLevel 1
       Quit
     mw_backup_ok_${TAG}:
+      !insertmacro MWTrace "backup-${TAG}-verified"
       DetailPrint "Резервна копія: $R1"
     ${If} $mwBackupSource == ""
       StrCpy $mwBackupSource "$R1\my-watch-data.json"
@@ -182,6 +199,7 @@ FunctionEnd
 !macroend
 
 !macro customInit
+  !insertmacro MWTrace "customInit-start"
   StrCpy $mwBackupSource ""
   StrCpy $mwBackupHash ""
   StrCpy $mwRestoreFailed "no"
@@ -211,7 +229,9 @@ FunctionEnd
   ${EndIf}
   ${If} $mwOldDetected == "1"
   ${OrIf} $mwHasData == "1"
+    !insertmacro MWTrace "customInit-consents"
     Call MWAskConsents
+    !insertmacro MWTrace "customInit-consents-complete"
   ${EndIf}
   ${If} $installMode == "all"
     SetShellVarContext all
@@ -231,6 +251,7 @@ FunctionEnd
 !macroend
 
 !macro MWAskShortcuts
+  !insertmacro MWTrace "shortcuts-ask"
   StrCpy $mwDesktop "no"
   StrCpy $mwStartMenu "no"
   StrCpy $mwPinHelp "no"
@@ -281,6 +302,7 @@ FunctionEnd
 !macroend
 
 !macro MWApplyShortcuts
+  !insertmacro MWTrace "shortcuts-apply"
   ${If} $mwStartMenu == "yes"
     !insertmacro addStartMenuLink $keepShortcuts
   ${ElseIf} $mwRemovalConsent == "yes"
@@ -298,6 +320,7 @@ FunctionEnd
 
 !macro MWPrepareInstallation
   !insertmacro MWAskShortcuts
+  !insertmacro MWTrace "shortcuts-choice-complete"
   SetDetailsPrint both
   SetDetailsView show
   InitPluginsDir
@@ -341,6 +364,7 @@ FunctionEnd
 ; New executable and app.asar are already staged; finish registration only
 ; after the user-approved cleanup. Never use an old uninstaller.
 !macro MWBeforeRegistration
+  !insertmacro MWTrace "before-registration"
   !insertmacro MWStage prepare done "Нові файли підготовлено."
   StrCpy $mwCleanupFailed "no"
   ${If} $mwRecovered == "yes"
@@ -450,6 +474,7 @@ FunctionEnd
 
 ; Registration succeeded. Persist the migration decision, report and log.
 !macro customInstall
+  !insertmacro MWTrace "custom-install"
   !insertmacro MWStage install done "Нова версія встановлена, вибір ярликів застосовано."
   SetShellVarContext current
   CreateDirectory "$APPDATA\My Watch Setup"
