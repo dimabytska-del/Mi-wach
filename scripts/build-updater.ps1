@@ -191,6 +191,7 @@ if (!$source.Contains('!insertmacro MWBeforeRegistration')) {
 # Preserve exactly the folder entered on the assisted installer page.
 $assisted = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\assistedInstaller.nsh'
 $source = [IO.File]::ReadAllText($assisted).Replace("`r`n", "`n")
+$source = $source.Replace("    !include StrContains.nsh`n", "")
 $directoryFunction = [regex]'(?s)Function instFilesPre\n.*?\n    FunctionEnd'
 if ($directoryFunction.Matches($source).Count -ne 1) { throw 'Unexpected assisted directory template.' }
 $source = $directoryFunction.Replace($source, "Function instFilesPre`n      ; Preserve the selected install directory.`n    FunctionEnd", 1)
