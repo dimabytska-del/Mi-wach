@@ -108,7 +108,6 @@ FunctionEnd
 
 Function uninstallOldVersion
   Var /GLOBAL uninstallerFileName
-  Var /GLOBAL uninstallerFileNameTemp
   Var /GLOBAL installationDir
   Var /GLOBAL uninstallString
   Var /GLOBAL rootKey
