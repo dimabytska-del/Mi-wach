@@ -76,7 +76,7 @@ Var mwConsentResult
 
 ; Each decision is independent, including when a previous installation
 ; exists but its saved-data file has not been created.
-!macro customHeader
+!macro MWDefineConsentFunction
 Function MWAskConsents
   SetShellVarContext current
   !insertmacro MWCheckRunning
