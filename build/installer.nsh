@@ -210,6 +210,7 @@ FunctionEnd
   ClearErrors
   FileOpen $R8 "$mwProgressPath" a
   ${IfNot} ${Errors}
+    FileSeek $R8 0 END
     FileWrite $R8 "${STEP}|${STATE}$\r$\n"
     FileClose $R8
   ${EndIf}
