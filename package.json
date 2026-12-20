@@ -1,6 +1,6 @@
 {
   "name": "mi-wach",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "My Watch — універсальний редактор циферблатів для Bluetooth-годинників",
   "main": "main.js",
   "author": "Діма",
@@ -56,7 +56,10 @@
       "include": "build/installer.nsh",
       "deleteAppDataOnUninstall": false,
       "installerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico"
+      "installerHeaderIcon": "build/icon.ico",
+      "installerHeader": "build/generated/installerHeader.bmp",
+      "installerSidebar": "build/generated/installerSidebar.bmp",
+      "uninstallerSidebar": "build/generated/installerSidebar.bmp"
     },
     "extraFiles": [
       {
