@@ -217,3 +217,39 @@ $pattern = [regex]'(?s)!macro CHECK_APP_RUNNING\n.*?\n!macroend'
 if ($pattern.Matches($source).Count -ne 1) { throw 'Unexpected process-check template.' }
 $source = $pattern.Replace($source, '!macro CHECK_APP_RUNNING' + "`n  !insertmacro MWCheckRunning`n!macroend", 1)
 [IO.File]::WriteAllText($running, $source, (New-Object System.Text.UTF8Encoding($true)))
+
+# Explicit pointer-sized HANDLE return for the installer mutex. Keep the
+# mutex alive for the process lifetime and fail closed if creation fails.
+$source = [IO.File]::ReadAllText($running).Replace("`r`n", "`n")
+$mutexPattern = [regex]'(?s)!macro ALLOW_ONLY_ONE_INSTALLER_INSTANCE\n.*?\n!macroend'
+if ($mutexPattern.Matches($source).Count -ne 1) { throw 'Unexpected installer mutex template.' }
+$mutex = @'
+!macro ALLOW_ONLY_ONE_INSTALLER_INSTANCE
+  !insertmacro MWTrace "mutex-enter"
+  System::Call 'kernel32::CreateMutexW(p0,i0,w"${APP_GUID}") p .r1 ?e'
+  Pop $0
+  ${If} $1 == 0
+    MessageBox MB_OK|MB_ICONSTOP "Не вдалося створити захист від одночасного встановлення." /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  ${If} $0 == 183
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Майстер встановлення My Watch уже працює." /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  !insertmacro MWTrace "mutex-acquired"
+!macroend
+'@
+$source = $mutexPattern.Replace($source, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $mutex.Replace("`r`n", "`n")}, 1)
+[IO.File]::WriteAllText($running, $source, (New-Object System.Text.UTF8Encoding($true)))
+
+# Trace the bootstrap *before* customInit so startup faults can be pinpointed.
+$entry = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\installer.nsi'
+$source = [IO.File]::ReadAllText($entry).Replace("`r`n", "`n")
+if (!$source.Contains('init-architecture-enter')) {
+    $source = $source.Replace('    !insertmacro check64BitAndSetRegView', '    !insertmacro MWTrace "init-architecture-enter"' + "`n" + '    !insertmacro check64BitAndSetRegView' + "`n" + '    !insertmacro MWTrace "init-architecture-done"')
+    $source = $source.Replace('    !insertmacro initMultiUser', '    !insertmacro MWTrace "init-user-mode-enter"' + "`n" + '    !insertmacro initMultiUser' + "`n" + '    !insertmacro MWTrace "init-user-mode-done"')
+    [IO.File]::WriteAllText($entry, $source, (New-Object System.Text.UTF8Encoding($true)))
+}
+
