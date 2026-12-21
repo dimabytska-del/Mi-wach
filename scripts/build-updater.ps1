@@ -253,3 +253,14 @@ if (!$source.Contains('init-architecture-enter')) {
     [IO.File]::WriteAllText($entry, $source, (New-Object System.Text.UTF8Encoding($false)))
 }
 
+# Avoid a legacy NSIS System pointer dereference in SHGetKnownFolderPath.
+# Normal per-user root is LocalAppData\Programs; registry and /D still win.
+# The directory chooser remains editable even on redirected profiles.
+$multiUser = Join-Path $root 'node_modules\app-builder-lib\templates\nsis\multiUser.nsh'
+$source = [IO.File]::ReadAllText($multiUser).Replace("`r`n", "`n")
+$folderPattern = [regex]'(?s)      System::Store S\n      # Win7 has a per-user programfiles known folder.*?      System::Store L\n'
+if ($folderPattern.Matches($source).Count -ne 1) { throw 'Unexpected per-user default folder template.' }
+$source = $folderPattern.Replace($source, '', 1)
+[IO.File]::WriteAllText($multiUser, $source, (New-Object System.Text.UTF8Encoding($false)))
+
+
