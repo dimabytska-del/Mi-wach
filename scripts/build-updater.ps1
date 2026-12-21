@@ -250,6 +250,6 @@ $source = [IO.File]::ReadAllText($entry).Replace("`r`n", "`n")
 if (!$source.Contains('init-architecture-enter')) {
     $source = $source.Replace('    !insertmacro check64BitAndSetRegView', '    !insertmacro MWTrace "init-architecture-enter"' + "`n" + '    !insertmacro check64BitAndSetRegView' + "`n" + '    !insertmacro MWTrace "init-architecture-done"')
     $source = $source.Replace('    !insertmacro initMultiUser', '    !insertmacro MWTrace "init-user-mode-enter"' + "`n" + '    !insertmacro initMultiUser' + "`n" + '    !insertmacro MWTrace "init-user-mode-done"')
-    [IO.File]::WriteAllText($entry, $source, (New-Object System.Text.UTF8Encoding($true)))
+    [IO.File]::WriteAllText($entry, $source, (New-Object System.Text.UTF8Encoding($false)))
 }
 
